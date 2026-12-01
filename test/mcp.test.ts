@@ -552,3 +552,26 @@ describe('MCP server tools', () => {
     expect(gone.isError).toBe(true);
   });
 });
+
+describe('MCP work item document links', () => {
+  it('adds, replaces and clears on-demand labeled links', async () => {
+    const created = await call('nexplan_backlog_add', {
+      items: [{
+        title: 'Docs item',
+        docLinks: [
+          { label: '产品设计文档', url: 'https://a.example/prd' },
+          { label: '系统设计文档', url: 'slug=system-design' },
+        ],
+      }],
+      author: 'codex',
+    });
+    const item = (created.structuredContent as any).created[0];
+    expect(item.docLinks).toHaveLength(2);
+    const updated = await call('nexplan_backlog_update', {
+      id: item.id, docLinks: [{ label: '接口文档', url: 'https://a.example/api' }], author: 'codex',
+    });
+    expect((updated.structuredContent as any).docLinks).toEqual([{ label: '接口文档', url: 'https://a.example/api' }]);
+    const cleared = await call('nexplan_backlog_update', { id: item.id, docLinks: [], author: 'codex' });
+    expect((cleared.structuredContent as any).docLinks).toEqual([]);
+  });
+});

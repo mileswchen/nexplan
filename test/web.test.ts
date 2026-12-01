@@ -342,3 +342,19 @@ describe('web dashboard: project plans', () => {
     expect((await req('GET', '/api/projects/nope/plans')).status).toBe(404);
   });
 });
+
+describe('web dashboard: work item document links', () => {
+  it('round-trips labeled links over REST', async () => {
+    const created = await req('POST', '/api/workitems', {
+      title: 'REST docs', docLinks: [{ label: '产品设计文档', url: 'https://a/prd' }],
+    });
+    const id = (created.body as unknown as Json[])[0].id as string;
+    const patched = await req('PATCH', `/api/workitems/${id}`, {
+      docLinks: [{ label: '产品设计文档', url: 'https://a/prd' }, { label: '系统设计文档', url: 'slug=sys' }],
+    });
+    expect(patched.status).toBe(200);
+    expect((patched.body.docLinks as Json[]).map((l) => l.label)).toEqual(['产品设计文档', '系统设计文档']);
+    const got = await req('GET', `/api/workitems/${id}`);
+    expect((got.body.docLinks as Json[])).toHaveLength(2);
+  });
+});

@@ -47,6 +47,12 @@ export interface Note {
  */
 export const MAX_WORK_ITEM_DEPTH = 3;
 
+/** A labeled document link attached to a work item on demand (product design, system design, API spec, …). */
+export interface WorkItemDocLink {
+  label: string; // e.g. 产品设计文档 / 系统设计文档 / any custom name
+  url: string; // external URL or a NexPlan doc reference (slug / title / slug=…)
+}
+
 export interface WorkItem {
   id: string; // WI-N
   type: WorkItemType;
@@ -62,6 +68,8 @@ export interface WorkItem {
   estimate: number | null; // story points / hours
   fixesBug: string[]; // bug ids fixed by this item
   docLink: string | null; // URL of the design document for this item
+  /** On-demand labeled links; `docLink` stays as the legacy primary design link. */
+  docLinks: WorkItemDocLink[];
   createdBy: string; // 'user' or agent name
   createdAt: string; // ISO
   updatedAt: string; // ISO

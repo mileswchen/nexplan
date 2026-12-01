@@ -46,6 +46,10 @@ const planStatuses = z.enum(PLAN_STATUSES);
 const planTaskStatuses = z.enum(PLAN_TASK_STATUSES);
 const progressSources = z.enum(PROGRESS_SOURCES);
 const planDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'date must be YYYY-MM-DD');
+const docLinkEntry = z.object({
+  label: z.string().min(1).describe('Link name, e.g. 产品设计文档 / 系统设计文档 / any custom label.'),
+  url: z.string().min(1).describe('External URL or a NexPlan doc reference (slug / title / slug=…).'),
+});
 
 // A tool handler returns the MCP CallToolResult. `text` is the universal
 // representation; `structuredContent` is an optional JSON view for typed clients.
@@ -111,6 +115,10 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
     estimate: z.number().nullish().describe('Story points / hours.'),
     fixesBug: z.array(z.string()).optional().describe('Bug ids this item will fix.'),
     docLink: z.string().optional().describe('URL of the design document for this item.'),
+    docLinks: z
+      .array(docLinkEntry)
+      .optional()
+      .describe('On-demand labeled document links, e.g. [{label:"产品设计文档",url:"…"},{label:"系统设计文档",url:"…"}]. docLink stays as the primary design link.'),
   });
 
   server.registerTool(
@@ -291,6 +299,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         tags: z.array(z.string()).optional(),
         estimate: z.number().nullish(),
         docLink: z.string().nullish(),
+        docLinks: z.array(docLinkEntry).optional().describe('Replace the whole labeled-link list; [] clears it.'),
         author: z.string().optional(),
         project: projectOpt,
       }),

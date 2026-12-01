@@ -57,6 +57,7 @@ import {
   LEGACY_WORK_ITEM_TYPES,
   MAX_WORK_ITEM_DEPTH,
   WorkItem,
+  WorkItemDocLink,
   WorkItemNode,
   WorkItemPath,
   WorkItemRollup,
@@ -288,6 +289,13 @@ export class Store {
   private wiPath(id: string): string {
     return path.join(this.dirs.workitems, `${id}.json`);
   }
+
+  /** Read a work item, normalizing fields added after the data was written. */
+  private async readWorkItem(p: string): Promise<WorkItem | null> {
+    const it = await this.readJson<WorkItem>(p);
+    if (it && !Array.isArray(it.docLinks)) it.docLinks = [];
+    return it;
+  }
   private bugPath(id: string): string {
     return path.join(this.dirs.bugs, `${id}.json`);
   }
@@ -382,6 +390,7 @@ export class Store {
     estimate?: number | null;
     fixesBug?: string[];
     docLink?: string | null;
+    docLinks?: WorkItemDocLink[];
     author?: string;
   }): Promise<WorkItem> {
     const author = input.author ?? this.agentName;
@@ -421,6 +430,7 @@ export class Store {
         estimate: input.estimate ?? null,
         fixesBug: input.fixesBug ?? [],
         docLink: input.docLink ?? parent?.docLink ?? null,
+        docLinks: cleanDocLinks(input.docLinks ?? parent?.docLinks),
         createdBy: author,
         createdAt: now,
         updatedAt: now,
@@ -444,7 +454,7 @@ export class Store {
     const files = (await this.readDir(this.dirs.workitems)).filter((f) => f.endsWith('.json'));
     const items: WorkItem[] = [];
     for (const f of files) {
-      const it = await this.readJson<WorkItem>(this.wiPath(f.replace(/\.json$/, '')));
+      const it = await this.readWorkItem(this.wiPath(f.replace(/\.json$/, '')));
       if (it) items.push(it);
     }
     items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -498,7 +508,7 @@ export class Store {
   }
 
   async getWorkItem(id: string): Promise<WorkItem | null> {
-    return (await this.readJson<WorkItem>(this.wiPath(id))) ?? null;
+    return this.readWorkItem(this.wiPath(id));
   }
 
   /**
@@ -524,6 +534,8 @@ export class Store {
     const updated = { ...existing, ...patch, id, parent: existing.parent, children: existing.children, updatedAt: NOW() } as WorkItem;
     // Never allow status to drift away from valid enum via raw patch.
     if (patch.status) updated.status = patch.status;
+    // Labeled links arrive from MCP/REST/Web alike: trim and drop empty pairs.
+    if (patch.docLinks !== undefined) updated.docLinks = cleanDocLinks(patch.docLinks);
     return this.tx(async () => {
       await this.writeJson(this.wiPath(id), updated);
       return updated;
@@ -657,6 +669,7 @@ export class Store {
           estimate: null,
           fixesBug: [],
           docLink: parent.docLink ?? null,
+          docLinks: cleanDocLinks(parent.docLinks),
           createdBy: authorName,
           createdAt: now,
           updatedAt: now,
@@ -734,7 +747,7 @@ export class Store {
     const files = (await this.readDir(this.dirs.workitems)).filter((f) => f.endsWith('.json'));
     const byId = new Map<string, WorkItem>();
     for (const f of files) {
-      const it = await this.readJson<WorkItem>(this.wiPath(f.replace(/\.json$/, '')));
+      const it = await this.readWorkItem(this.wiPath(f.replace(/\.json$/, '')));
       if (it) byId.set(it.id, it);
     }
     return byId;
@@ -2381,6 +2394,13 @@ export class Store {
 function clip(s: string, n = 48): string {
   const c = s.replace(/\s+/g, ' ').trim();
   return c.length > n ? c.slice(0, n - 1) + '…' : c;
+}
+
+/** Trim label/url pairs and drop empty ones; shared by the create/update paths. */
+function cleanDocLinks(links: WorkItemDocLink[] | null | undefined): WorkItemDocLink[] {
+  return (links ?? [])
+    .map((l) => ({ label: String(l?.label ?? '').trim(), url: String(l?.url ?? '').trim() }))
+    .filter((l) => l.label && l.url);
 }
 
 /** Input accepted by `Store.recordTestRun`. */
