@@ -156,6 +156,44 @@
     border-radius: 0 6px 6px 0; font-size: 13px; }
   .note .who { color: var(--muted); font-size: 12px; }
   .empty { color: var(--muted); text-align: center; padding: 18px; }
+  /* ── Work-item detail: sectioned, refined dialog ─────────────────────── */
+  .modal.wi-modal { width: 780px; padding: 0; overflow: hidden; }
+  .wi { display: flex; flex-direction: column; height: 90vh; }
+  .wi-head { padding: 16px 20px 14px; border-bottom: 1px solid var(--border);
+    background: linear-gradient(180deg, var(--panel2), var(--panel)); }
+  .wi-head h3 { margin: 6px 0 0; font-size: 16px; font-weight: 650; line-height: 1.4; }
+  .wi-id { font-family: ui-monospace, Menlo, monospace; color: var(--accent); font-size: 13px;
+    margin-right: 8px; font-weight: 600; }
+  .wi-meta { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 9px; }
+  .chip { background: var(--panel2); border: 1px solid var(--border); border-radius: 999px;
+    padding: 2px 10px; font-size: 11px; color: var(--muted); }
+  .chip.assignee { color: var(--magenta); }
+  .wi-desc { color: var(--muted); font-size: 13px; line-height: 1.65; margin: 10px 0 0; white-space: pre-wrap; }
+  .wi-body { padding: 14px 20px 6px; overflow: auto; flex: 1; min-height: 0; }
+  .wi-sec { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+  .wi-sec h4 { margin: 0 0 10px; font-size: 11px; letter-spacing: .09em; color: var(--muted);
+    font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .wi-sec h4::before { content: ''; width: 3px; height: 12px; border-radius: 2px; background: var(--accent); }
+  .wi-sec h4 .cnt { letter-spacing: 0; font-weight: 500; }
+  .wi-empty { color: var(--muted); font-size: 12px; padding: 4px 2px; }
+  .doc-row { display: grid; grid-template-columns: 92px 1fr auto; gap: 10px; align-items: center; padding: 5px 0; }
+  .doc-row + .doc-row, .doc-row + .doc-x-head { border-top: 1px dashed var(--border); }
+  .doc-row .k { font-size: 12px; color: var(--muted); }
+  .doc-row .doc-none { color: var(--muted); font-size: 12px; }
+  .doc-x-head { font-size: 11px; letter-spacing: .09em; color: var(--muted); font-weight: 600; padding: 10px 0 4px; }
+  .doc-x { display: grid; grid-template-columns: 130px 1fr auto; gap: 10px; align-items: center; padding: 4px 0; }
+  .doc-x .lbl { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .doc-x .url, .doc-row .docview { font-family: ui-monospace, Menlo, monospace; font-size: 12px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  .doc-add { display: grid; grid-template-columns: 140px 1fr auto; gap: 8px; align-items: center; margin-top: 8px; }
+  .wi-foot { padding: 12px 20px; border-top: 1px solid var(--border); display: flex; gap: 8px;
+    justify-content: flex-end; align-items: center; }
+  @media (max-width: 700px) {
+    .doc-row { grid-template-columns: 1fr auto; }
+    .doc-row .k { grid-column: 1 / -1; }
+    .doc-x, .doc-add { grid-template-columns: 1fr auto; }
+    .doc-x .lbl { grid-column: 1 / -1; }
+  }
   .hidden { display: none !important; }
   .diff { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 12px;
     white-space: pre-wrap; font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
@@ -466,7 +504,7 @@ const I18N = {
     confirm_del_proj: 'Delete project {x}?', confirm_del_user: 'Delete user {x}?',
     form_new_item: 'New work item', form_title: 'Title', form_type: 'Type', form_priority: 'Priority',
     form_tags: 'Tags (comma-separated)', form_desc: 'Description', form_doc_link: 'Design document link (URL)', create: 'Create', open_doc: 'Open doc', doc_not_found: 'Document not found / cannot open',
-    doc_product: 'Product design doc', doc_system: 'System design doc',
+    doc_product: 'Product design doc', doc_system: 'System design doc', doc_section: 'Documents',
     doc_links: 'Other document links (on demand)', doc_links_empty: 'No extra links yet',
     doc_label_ph: 'Label (e.g. product design)', doc_url_ph: 'URL or doc slug…', doc_link_add: 'Add link', doc_link_del: 'Remove link',
     doc_link_need: 'Both a label and a URL are required',
@@ -570,7 +608,7 @@ const I18N = {
     confirm_del_proj: '删除项目 {x} ？', confirm_del_user: '删除用户 {x} ？',
     form_new_item: '新建待办', form_title: '标题', form_type: '类型', form_priority: '优先级',
     form_tags: '标签（逗号分隔）', form_desc: '描述', form_doc_link: '设计文档链接', create: '创建', open_doc: '打开文档', doc_not_found: '未找到文档，无法打开',
-    doc_product: '产品设计文档', doc_system: '系统设计文档',
+    doc_product: '产品设计文档', doc_system: '系统设计文档', doc_section: '文档',
     doc_links: '其他文档链接（按需添加）', doc_links_empty: '暂无附加链接',
     doc_label_ph: '名称（如 产品设计文档）', doc_url_ph: 'URL 或文档 slug…', doc_link_add: '添加链接', doc_link_del: '删除链接',
     doc_link_need: '名称与链接都需填写',
@@ -931,94 +969,111 @@ async function openItem(id) {
   const doneCount = children.filter(c => c.status === 'done').length;
   const openChildren = children.filter(c => c.status !== 'done');
   const ancestors = i.ancestors || [];
+  modal.classList.add('wi-modal');
   modal.innerHTML = `
-    ${ancestors.length ? `<div class="crumb" style="margin-bottom:6px">${ancestors
-      .map(a => `<a data-jump="${esc(a.id)}">${esc(a.id)} · ${esc(a.title)}</a>`)
-      .join('<span class="sep">›</span>')}<span class="sep">›</span><span>${esc(i.id)}</span></div>` : ''}
-    <h3>${esc(i.id)} · ${esc(i.title)}</h3>
-    <div class="row" style="margin-bottom:10px">
-      <span class="badge pri-${esc(i.priority)}">${esc(i.priority)}</span>
-      <span class="st ${esc(i.status)}">${statusLabel(i.status)}</span>
-      <span class="muted">${esc(i.type)}</span>
-      <span class="muted">${esc(fmt('hier_level', { n: depth }))}</span>
-      ${i.assignee ? `<span class="assignee">@${esc(i.assignee)}</span>` : ''}
+  <div class="wi">
+    <div class="wi-head">
+      ${ancestors.length ? `<div class="crumb">${ancestors
+        .map(a => `<a data-jump="${esc(a.id)}">${esc(a.id)} · ${esc(a.title)}</a>`)
+        .join('<span class="sep">›</span>')}<span class="sep">›</span><span>${esc(i.id)}</span></div>` : ''}
+      <h3><span class="wi-id">${esc(i.id)}</span>${esc(i.title)}</h3>
+      <div class="wi-meta">
+        <span class="badge pri-${esc(i.priority)}">${esc(i.priority)}</span>
+        <span class="st ${esc(i.status)}">${statusLabel(i.status)}</span>
+        <span class="chip">${esc(i.type)}</span>
+        <span class="chip">${esc(fmt('hier_level', { n: depth }))}</span>
+        ${i.assignee ? `<span class="chip assignee">@${esc(i.assignee)}</span>` : ''}
+      </div>
+      ${i.description ? `<p class="wi-desc">${esc(i.description)}</p>` : ''}
     </div>
-    ${i.description ? `<p class="muted">${esc(i.description)}</p>` : ''}
-    <label>${t('hier_parent')}</label>
-    <div class="row">
-      <select id="w-parent" style="flex:1">${parentOptions(i)}</select>
-      <button class="btn sm" id="w-move">${t('hier_move')}</button>
+    <div class="wi-body">
+      <div class="wi-sec">
+        <h4>${t('hier_parent')}</h4>
+        <div class="row">
+          <select id="w-parent" style="flex:1">${parentOptions(i)}</select>
+          <button class="btn sm" id="w-move">${t('hier_move')}</button>
+        </div>
+        <h4 style="margin-top:12px">${t('hier_subtasks')}${children.length ? `<span class="cnt">${esc(fmt('hier_progress', { a: doneCount, b: children.length }))}</span>` : ''}</h4>
+        <div id="w-children">${children.length
+          ? children.map(c => `<div class="hier-item${(c.depth || 2) >= 3 ? ' lvl3' : ''}" data-child="${esc(c.id)}">
+              <div class="row">
+                <span class="id" style="font-family:monospace;color:var(--accent)">${esc(c.id)}</span>
+                <span class="st ${esc(c.status)}">${statusLabel(c.status)}</span>
+                <span class="badge pri-${esc(c.priority)}">${esc(c.priority)}</span>
+                <b>${esc(c.title)}</b>
+                <span class="grow" style="flex:1"></span>
+                ${(c.childNodes||[]).length ? `<span class="muted" style="font-size:12px">↳ ${esc(fmt('hier_progress', { a: (c.childNodes||[]).filter(x => x.status === 'done').length, b: (c.childNodes||[]).length }))}</span>` : ''}
+              </div>
+            </div>`).join('')
+          : `<div class="wi-empty">${t('hier_no_subtasks')}</div>`}</div>
+        ${depth >= MAX_LEVEL
+          ? `<div class="wi-empty">${esc(t('hier_cap'))}</div>`
+          : `<div class="row" style="margin-top:8px">
+              <input type="text" id="w-sub-input" placeholder="${t('hier_sub_ph')}" style="flex:1" />
+              <button class="btn sm" id="w-sub-add">${t('hier_sub_add')}</button>
+            </div>`}
+        ${openChildren.length ? `<div class="wi-empty">${esc(fmt('hier_open_children', { x: openChildren.map(c => c.id).join(', ') }))}</div>` : ''}
+      </div>
+      <div class="wi-sec">
+        <h4>${t('doc_section')}</h4>
+        <div class="doc-row">
+          <span class="k">${t('doc_product')}</span>
+          <input type="text" id="dl-product" value="${esc(docSlot(i,'product').url)}" placeholder="${t('doc_url_ph')}" />
+          ${docSlot(i,'product').url ? `<a href="#" class="docview" data-slot-open="product" title="${esc(docSlot(i,'product').url)}">${t('open_doc')} ↗</a>` : '<span class="doc-none">—</span>'}
+        </div>
+        <div class="doc-row">
+          <span class="k">${t('doc_system')}</span>
+          <input type="text" id="dl-system" value="${esc(docSlot(i,'system').url)}" placeholder="${t('doc_url_ph')}" />
+          ${docSlot(i,'system').url ? `<a href="#" class="docview" data-slot-open="system" title="${esc(docSlot(i,'system').url)}">${t('open_doc')} ↗</a>` : '<span class="doc-none">—</span>'}
+        </div>
+        <div class="doc-x-head">${t('doc_links')}</div>
+        <div id="w-doclinks">${docExtras(i).map((l, idx) => `
+          <div class="doc-x">
+            <span class="lbl" title="${esc(l.label)}">${esc(l.label)}</span>
+            <a href="#" class="url" data-dl-open="${idx}" title="${esc(l.url)}">${esc(l.url)}</a>
+            <button class="btn sm" data-dl-del="${idx}" title="${t('doc_link_del')}">×</button>
+          </div>`).join('') || `<div class="wi-empty">${t('doc_links_empty')}</div>`}</div>
+        <div class="doc-add">
+          <input type="text" id="dl-label" placeholder="${t('doc_label_ph')}" />
+          <input type="text" id="dl-url" placeholder="${t('doc_url_ph')}" />
+          <button class="btn sm" id="dl-add">${t('doc_link_add')}</button>
+        </div>
+      </div>
+      <div class="wi-sec">
+        <h4>${t('w_status')}</h4>
+        <div class="row">
+          <select id="w-status" style="flex:1">${STATUSES.map(s => `<option value="${s}" ${s===i.status?'selected':''}>${statusLabel(s)}</option>`).join('')}</select>
+          <button class="btn sm" id="w-claim">${t('w_claim')}</button>
+          <button class="btn sm primary" id="w-complete">${t('w_complete')}</button>
+        </div>
+      </div>
+      <div class="wi-sec">
+        <h4>${t('w_tests')}</h4>
+        <div id="w-tests">${linkedCases.length
+          ? linkedCases.map(c => `<div class="list-item" data-case="${esc(c.id)}" style="cursor:pointer">
+              <div class="row">
+                <span class="id" style="font-family:monospace;color:var(--accent)">${esc(c.id)}</span>
+                ${resultBadge(c.lastResult)}
+                <b>${esc(c.title)}</b>
+                ${c.lastRunAt ? `<span class="muted" style="font-size:12px">${esc(dt(c.lastRunAt))}${c.lastBuild ? ' · ' + esc(c.lastBuild) : ''}</span>` : ''}
+              </div>
+            </div>`).join('')
+          : `<div class="wi-empty">${t('w_no_tests')}</div>`}</div>
+      </div>
+      <div class="wi-sec">
+        <h4>${t('w_notes')}</h4>
+        <div id="w-notes">${(i.notes||[]).map(n => `<div class="note">${esc(n.body)} <span class="who">— ${esc(n.author)} ${esc(new Date(n.at).toLocaleString())}</span></div>`).join('') || `<div class="wi-empty">${t('w_no_notes')}</div>`}</div>
+        <div class="row" style="margin-top:8px">
+          <input type="text" id="note-input" placeholder="${t('w_note_ph')}" style="flex:1" />
+          <button class="btn sm" id="note-add">${t('w_note_add')}</button>
+        </div>
+      </div>
     </div>
-    <label>${t('hier_subtasks')}
-      ${children.length ? `<span class="muted" style="font-size:12px">${esc(fmt('hier_progress', { a: doneCount, b: children.length }))}</span>` : ''}</label>
-    <div id="w-children">${children.length
-      ? children.map(c => `<div class="hier-item${(c.depth || 2) >= 3 ? ' lvl3' : ''}" data-child="${esc(c.id)}">
-          <div class="row">
-            <span class="id" style="font-family:monospace;color:var(--accent)">${esc(c.id)}</span>
-            <span class="st ${esc(c.status)}">${statusLabel(c.status)}</span>
-            <span class="badge pri-${esc(c.priority)}">${esc(c.priority)}</span>
-            <b>${esc(c.title)}</b>
-            <span class="grow" style="flex:1"></span>
-            ${(c.childNodes||[]).length ? `<span class="muted" style="font-size:12px">↳ ${esc(fmt('hier_progress', { a: (c.childNodes||[]).filter(x => x.status === 'done').length, b: (c.childNodes||[]).length }))}</span>` : ''}
-          </div>
-        </div>`).join('')
-      : `<div class="empty">${t('hier_no_subtasks')}</div>`}</div>
-    ${depth >= MAX_LEVEL
-      ? `<div class="muted" style="font-size:12px">${esc(t('hier_cap'))}</div>`
-      : `<div class="row" style="margin-top:6px">
-          <input type="text" id="w-sub-input" placeholder="${t('hier_sub_ph')}" style="flex:1" />
-          <button class="btn sm" id="w-sub-add">${t('hier_sub_add')}</button>
-        </div>`}
-    ${openChildren.length ? `<div class="muted" style="font-size:12px">${esc(fmt('hier_open_children', { x: openChildren.map(c => c.id).join(', ') }))}</div>` : ''}
-    <label>${t('doc_product')}</label>
-    <div class="row" style="align-items:center">
-      <input type="text" id="dl-product" value="${esc(docSlot(i,'product').url)}" placeholder="${t('doc_url_ph')}" style="flex:1" />
-      ${docSlot(i,'product').url ? `<a href="#" class="docview" data-slot-open="product" title="${esc(docSlot(i,'product').url)}">${t('open_doc')} ↗</a>` : ''}
-    </div>
-    <label>${t('doc_system')}</label>
-    <div class="row" style="align-items:center">
-      <input type="text" id="dl-system" value="${esc(docSlot(i,'system').url)}" placeholder="${t('doc_url_ph')}" style="flex:1" />
-      ${docSlot(i,'system').url ? `<a href="#" class="docview" data-slot-open="system" title="${esc(docSlot(i,'system').url)}">${t('open_doc')} ↗</a>` : ''}
-    </div>
-    <label>${t('doc_links')}</label>
-    <div id="w-doclinks">${docExtras(i).map((l, idx) => `
-      <div class="row" style="align-items:center;margin:4px 0">
-        <b style="flex:none;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px" title="${esc(l.label)}">${esc(l.label)}</b>
-        <a href="#" class="docview" data-dl-open="${idx}" title="${esc(l.url)}" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(l.url)}</a>
-        <button class="btn sm" data-dl-del="${idx}" title="${t('doc_link_del')}">×</button>
-      </div>`).join('') || `<div class="empty">${t('doc_links_empty')}</div>`}</div>
-    <div class="row" style="margin-top:6px">
-      <input type="text" id="dl-label" placeholder="${t('doc_label_ph')}" style="flex:none;width:150px" />
-      <input type="text" id="dl-url" placeholder="${t('doc_url_ph')}" style="flex:1" />
-      <button class="btn sm" id="dl-add">${t('doc_link_add')}</button>
-    </div>
-    <div class="row">
-      <label style="margin:0">${t('w_status')}</label>
-      <select id="w-status">${STATUSES.map(s => `<option value="${s}" ${s===i.status?'selected':''}>${statusLabel(s)}</option>`).join('')}</select>
-      <button class="btn sm" id="w-claim">${t('w_claim')}</button>
-      <button class="btn sm primary" id="w-complete">${t('w_complete')}</button>
-    </div>
-    <label>${t('w_tests')}</label>
-    <div id="w-tests">${linkedCases.length
-      ? linkedCases.map(c => `<div class="list-item" data-case="${esc(c.id)}" style="cursor:pointer">
-          <div class="row">
-            <span class="id" style="font-family:monospace;color:var(--accent)">${esc(c.id)}</span>
-            ${resultBadge(c.lastResult)}
-            <b>${esc(c.title)}</b>
-            ${c.lastRunAt ? `<span class="muted" style="font-size:12px">${esc(dt(c.lastRunAt))}${c.lastBuild ? ' · ' + esc(c.lastBuild) : ''}</span>` : ''}
-          </div>
-        </div>`).join('')
-      : `<div class="empty">${t('w_no_tests')}</div>`}</div>
-    <label>${t('w_notes')}</label>
-    <div id="w-notes">${(i.notes||[]).map(n => `<div class="note">${esc(n.body)} <span class="who">— ${esc(n.author)} ${esc(new Date(n.at).toLocaleString())}</span></div>`).join('') || `<div class="empty">${t('w_no_notes')}</div>`}</div>
-    <div class="row" style="margin-top:10px">
-      <input type="text" id="note-input" placeholder="${t('w_note_ph')}" />
-      <button class="btn" id="note-add">${t('w_note_add')}</button>
-    </div>
-    <div class="modal-actions">
+    <div class="wi-foot">
       ${canDelete ? `<button class="btn sm danger" id="w-delete">${t('w_delete')}</button>` : ''}
       <button class="btn" id="w-close">${t('close')}</button>
-    </div>`;
+    </div>
+  </div>`;
   $('.modal-bg').classList.add('open');
   $('#w-status').onchange = async (e) => {
     await api.send('/api/workitems/' + id + '?project=' + encodeURIComponent(project), 'PATCH', { status: e.target.value, author: 'user' });
@@ -1108,7 +1163,7 @@ async function openItem(id) {
   });
 }
 
-function closeModal() { $('#modal-bg').classList.remove('open'); }
+function closeModal() { $('#modal-bg').classList.remove('open'); $('#modal').classList.remove('wi-modal'); }
 
 /**
  * Options for the "parent task" selector: any item that may legally adopt this
@@ -1138,10 +1193,22 @@ function extractDocSlug(v) {
   const m = /^(?:slug|doc|docs?)\s*=\s*(.+)$/i.exec(v.trim());
   return (m ? m[1] : v).trim().replace(/\.md$/i, '');
 }
+// NexPlan doc references: nexplan://<project>/doc/<ref> (current) and
+// nexplan:<project>/<ref> (legacy). Yields the target project plus raw ref.
+function parseNexplanRef(v) {
+  const s = String(v || '').trim();
+  let m = /^nexplan:\/\/([^/]+)\/doc\/(.+)$/i.exec(s);
+  if (!m) m = /^nexplan:([^/]+)\/(.+)$/i.exec(s);
+  if (!m) return null;
+  const dec = (x) => { try { return decodeURIComponent(x); } catch (e) { return x; } };
+  return { project: dec(m[1]), ref: dec(m[2]) };
+}
 function resolveDocLinkValue(v) {
   v = String(v || '').trim();
   if (!v) return null;
   if (docIsExternal(v)) return { external: v };
+  const np = parseNexplanRef(v);
+  if (np) return { slug: extractDocSlug(np.ref), raw: v, project: np.project };
   return { slug: extractDocSlug(v), raw: v };
 }
 // Compare a doc slug/title loosely (ignore case, spaces, hyphens, underscores, dots).
@@ -1150,31 +1217,35 @@ async function listDocs(proj) {
   try { return (await api.get('/api/docs?project=' + encodeURIComponent(proj))) || []; }
   catch (e) { return []; }
 }
-// Locate a NexPlan doc for a link reference. Tries the current project first
-// (by exact slug, then by normalized slug/title), then falls back to other
-// projects so a doc referenced from a different project still opens.
-async function findNexplanDoc(raw) {
-  const ref = extractDocSlug(raw);
+// Locate a NexPlan doc for a link reference. An explicit nexplan:// project (or
+// `prefer`) wins, then the current project, then the rest; matching is by exact
+// slug, then normalized slug/title.
+async function findNexplanDoc(raw, prefer) {
+  const np = parseNexplanRef(raw);
+  const ref = extractDocSlug(np ? np.ref : raw);
   if (!ref) return null;
   const byRef = (d) =>
     d.slug === ref ||
     normDocRef(d.slug) === normDocRef(ref) ||
     normDocRef(d.meta.title) === normDocRef(ref);
-  const current = await listDocs(project);
-  const hit = (current || []).find(byRef);
-  if (hit) return hit;
-  // The list may be the source of truth but a single-fetch can still resolve.
-  try {
-    const doc = await api.get('/api/docs/' + encodeURIComponent(ref) + '?project=' + encodeURIComponent(project));
-    if (doc && doc.slug) return doc;
-  } catch (e) { /* keep looking */ }
+  // An explicit nexplan:// project wins, then the current one, then the rest.
+  const order = [];
+  const push = (k) => { if (k && !order.includes(k)) order.push(k); };
+  push(prefer || (np && np.project));
+  push(project);
   try {
     const w = await api.get('/api/workspace');
-    for (const p of (w.projects || [])) {
-      if (String(p.key) === project) continue;
-      const found = (await listDocs(p.key)).find(byRef);
-      if (found) return found;
-    }
+    for (const p of (w.projects || [])) push(String(p.key));
+  } catch (e) { /* offline: stick to the projects we know */ }
+  for (const key of order) {
+    const hit = (await listDocs(key)).find(byRef);
+    if (hit) return { doc: hit, project: key };
+  }
+  // The list may be the source of truth but a single-fetch can still resolve.
+  try {
+    const key = prefer || project;
+    const doc = await api.get('/api/docs/' + encodeURIComponent(ref) + '?project=' + encodeURIComponent(key));
+    if (doc && doc.slug) return { doc, project: key };
   } catch (e) { /* allow the caller to show a clear message */ }
   return null;
 }
@@ -1184,15 +1255,16 @@ async function openDocLink(v) {
   if (norm.external) { window.open(norm.external, '_blank', 'noopener'); return; }
   // A "slug=<https://...>" reference is really an external URL.
   if (docIsExternal(norm.slug)) { window.open(norm.slug, '_blank', 'noopener'); return; }
-  const doc = await findNexplanDoc(norm.raw || norm.slug);
-  if (doc) { openDocModal(doc); return; }
+  const found = await findNexplanDoc(norm.raw || norm.slug, norm.project);
+  if (found) { openDocModal(found.doc, found.project); return; }
   // Never navigate to the dashboard shell: report clearly instead.
   notify(t('doc_not_found') + '：' + (norm.raw || norm.slug));
 }
-function openDocModal(doc) {
+function openDocModal(doc, proj) {
   const modal = $('#modal');
+  modal.classList.remove('wi-modal');
   modal.innerHTML = `
-    <h3>${esc(doc.meta.title)} <span class="muted">${esc(doc.slug)} · v${doc.meta.version}</span></h3>
+    <h3>${esc(doc.meta.title)} <span class="muted">${proj ? esc(proj) + ' · ' : ''}${esc(doc.slug)} · v${doc.meta.version}</span></h3>
     <div class="md">${renderMarkdown(doc.content)}</div>
     <div class="row" style="margin-top:14px"><button class="btn" id="doc-modal-close">${t('close')}</button></div>`;
   $('.modal-bg').classList.add('open');
@@ -1250,6 +1322,7 @@ async function openBug(id) {
   const b = list.find(x => x.id === id);
   if (!b) return;
   const modal = $('#modal');
+  modal.classList.remove('wi-modal');
   modal.innerHTML = `
     <h3>${esc(b.id)} · ${esc(b.title)}</h3>
     <div class="row" style="margin-bottom:10px">
@@ -2074,8 +2147,8 @@ function batchRecordForm() {
 }
 
 // ---------------- new forms ----------------
-function modalShell(html) { const m = $('#modal'); m.innerHTML = html; $('.modal-bg').classList.add('open'); }
-function closeModalX() { $('.modal-bg').classList.remove('open'); }
+function modalShell(html) { const m = $('#modal'); m.classList.remove('wi-modal'); m.innerHTML = html; $('.modal-bg').classList.add('open'); }
+function closeModalX() { $('.modal-bg').classList.remove('open'); $('#modal').classList.remove('wi-modal'); }
 
 function newItemForm() {
   modalShell(`
