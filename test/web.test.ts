@@ -344,17 +344,18 @@ describe('web dashboard: project plans', () => {
 });
 
 describe('web dashboard: work item document links', () => {
-  it('round-trips labeled links over REST', async () => {
+  it('round-trips default slots and extras over REST', async () => {
     const created = await req('POST', '/api/workitems', {
-      title: 'REST docs', docLinks: [{ label: '产品设计文档', url: 'https://a/prd' }],
+      title: 'REST docs', docLinks: [{ key: 'product', url: 'https://a/prd' }],
     });
     const id = (created.body as unknown as Json[])[0].id as string;
     const patched = await req('PATCH', `/api/workitems/${id}`, {
-      docLinks: [{ label: '产品设计文档', url: 'https://a/prd' }, { label: '系统设计文档', url: 'slug=sys' }],
+      docLinks: [{ key: 'system', url: 'https://a/sys' }, { key: 'custom', label: '接口文档', url: 'https://a/api' }],
     });
     expect(patched.status).toBe(200);
-    expect((patched.body.docLinks as Json[]).map((l) => l.label)).toEqual(['产品设计文档', '系统设计文档']);
+    expect((patched.body.docLinks as Json[]).map((l) => l.key)).toEqual(['product', 'system', 'custom']);
+    expect(patched.body.docLink).toBe('https://a/sys');
     const got = await req('GET', `/api/workitems/${id}`);
-    expect((got.body.docLinks as Json[])).toHaveLength(2);
+    expect((got.body.docLinks as Json[])).toHaveLength(3);
   });
 });

@@ -554,24 +554,28 @@ describe('MCP server tools', () => {
 });
 
 describe('MCP work item document links', () => {
-  it('adds, replaces and clears on-demand labeled links', async () => {
+  it('default slots exist; keys fill them; custom entries are extras', async () => {
     const created = await call('nexplan_backlog_add', {
       items: [{
         title: 'Docs item',
         docLinks: [
-          { label: '产品设计文档', url: 'https://a.example/prd' },
-          { label: '系统设计文档', url: 'slug=system-design' },
+          { key: 'product', url: 'https://a.example/prd' },
+          { label: '接口文档', url: 'https://a.example/api' },
         ],
       }],
       author: 'codex',
     });
     const item = (created.structuredContent as any).created[0];
-    expect(item.docLinks).toHaveLength(2);
+    expect(item.docLinks.map((l: any) => l.key)).toEqual(['product', 'system', 'custom']);
+    expect(item.docLinks[0].url).toBe('https://a.example/prd');
     const updated = await call('nexplan_backlog_update', {
-      id: item.id, docLinks: [{ label: '接口文档', url: 'https://a.example/api' }], author: 'codex',
+      id: item.id, docLinks: [{ key: 'system', url: 'https://a.example/sys' }], author: 'codex',
     });
-    expect((updated.structuredContent as any).docLinks).toEqual([{ label: '接口文档', url: 'https://a.example/api' }]);
+    const u = updated.structuredContent as any;
+    expect(u.docLinks[1].url).toBe('https://a.example/sys');
+    expect(u.docLinks[2].label).toBe('接口文档'); // reserved-only patch keeps extras
+    expect(u.docLink).toBe('https://a.example/sys');
     const cleared = await call('nexplan_backlog_update', { id: item.id, docLinks: [], author: 'codex' });
-    expect((cleared.structuredContent as any).docLinks).toEqual([]);
+    expect((cleared.structuredContent as any).docLinks).toHaveLength(2);
   });
 });

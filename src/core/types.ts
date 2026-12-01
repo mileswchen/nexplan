@@ -47,11 +47,21 @@ export interface Note {
  */
 export const MAX_WORK_ITEM_DEPTH = 3;
 
-/** A labeled document link attached to a work item on demand (product design, system design, API spec, …). */
+/** Reserved doc slots every work item carries by default; `custom` = on-demand extra link. */
+export type DocLinkKey = 'product' | 'system' | 'custom';
+
+/** A labeled document link attached to a work item (product design, system design, or any extra). */
 export interface WorkItemDocLink {
-  label: string; // e.g. 产品设计文档 / 系统设计文档 / any custom name
-  url: string; // external URL or a NexPlan doc reference (slug / title / slug=…)
+  key: DocLinkKey;
+  label: string; // canonical for reserved slots; user-defined for extras
+  url: string; // external URL or a NexPlan doc reference (slug / title / slug=…); '' = unfilled slot
 }
+
+/** Canonical labels of the two default slots (UI may localize by `key`). */
+export const DEFAULT_DOC_LINK_LABELS: Record<'product' | 'system', string> = {
+  product: '产品设计文档',
+  system: '系统设计文档',
+};
 
 export interface WorkItem {
   id: string; // WI-N
@@ -67,8 +77,8 @@ export interface WorkItem {
   tags: string[];
   estimate: number | null; // story points / hours
   fixesBug: string[]; // bug ids fixed by this item
-  docLink: string | null; // URL of the design document for this item
-  /** On-demand labeled links; `docLink` stays as the legacy primary design link. */
+  docLink: string | null; // legacy alias of the `system` slot url (kept for MCP/CLI/REST compat)
+  /** Default product/system slots (always present) plus on-demand `custom` extras. */
   docLinks: WorkItemDocLink[];
   createdBy: string; // 'user' or agent name
   createdAt: string; // ISO

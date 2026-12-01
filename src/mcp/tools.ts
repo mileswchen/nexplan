@@ -47,8 +47,12 @@ const planTaskStatuses = z.enum(PLAN_TASK_STATUSES);
 const progressSources = z.enum(PROGRESS_SOURCES);
 const planDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'date must be YYYY-MM-DD');
 const docLinkEntry = z.object({
-  label: z.string().min(1).describe('Link name, e.g. 产品设计文档 / 系统设计文档 / any custom label.'),
-  url: z.string().min(1).describe('External URL or a NexPlan doc reference (slug / title / slug=…).'),
+  key: z
+    .enum(['product', 'system', 'custom'])
+    .optional()
+    .describe('product/system fill the two default slots (产品设计文档/系统设计文档); omit or custom for an extra link.'),
+  label: z.string().optional().describe('Name of an extra link (required for custom entries; ignored for reserved slots).'),
+  url: z.string().describe('External URL or a NexPlan doc reference (slug / title / slug=…); empty string clears a reserved slot.'),
 });
 
 // A tool handler returns the MCP CallToolResult. `text` is the universal
@@ -114,11 +118,11 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
     tags: z.array(z.string()).optional(),
     estimate: z.number().nullish().describe('Story points / hours.'),
     fixesBug: z.array(z.string()).optional().describe('Bug ids this item will fix.'),
-    docLink: z.string().optional().describe('URL of the design document for this item.'),
+    docLink: z.string().optional().describe('Legacy alias: fills the default 系统设计文档 slot.'),
     docLinks: z
       .array(docLinkEntry)
       .optional()
-      .describe('On-demand labeled document links, e.g. [{label:"产品设计文档",url:"…"},{label:"系统设计文档",url:"…"}]. docLink stays as the primary design link.'),
+      .describe('Document links. Every item always carries the default 产品设计文档/系统设计文档 slots; use {key:"product"|"system",url} to fill them and {label,url} entries for extra links.'),
   });
 
   server.registerTool(
@@ -298,8 +302,11 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         assignee: z.string().nullish(),
         tags: z.array(z.string()).optional(),
         estimate: z.number().nullish(),
-        docLink: z.string().nullish(),
-        docLinks: z.array(docLinkEntry).optional().describe('Replace the whole labeled-link list; [] clears it.'),
+        docLink: z.string().nullish().describe('Legacy alias: writes the default 系统设计文档 slot (null clears it).'),
+        docLinks: z
+          .array(docLinkEntry)
+          .optional()
+          .describe('Reserved-key entries (product/system) update the default slots in place; custom {label,url} entries replace the extras list; [] clears extras; a reserved-only patch leaves extras untouched.'),
         author: z.string().optional(),
         project: projectOpt,
       }),

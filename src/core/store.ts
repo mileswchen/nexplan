@@ -24,6 +24,7 @@ import {
   BugFilter,
   BugSeverity,
   BugStatus,
+  DEFAULT_DOC_LINK_LABELS,
   Doc,
   DocComment,
   DocMeta,
@@ -293,7 +294,7 @@ export class Store {
   /** Read a work item, normalizing fields added after the data was written. */
   private async readWorkItem(p: string): Promise<WorkItem | null> {
     const it = await this.readJson<WorkItem>(p);
-    if (it && !Array.isArray(it.docLinks)) it.docLinks = [];
+    if (it) it.docLinks = normalizeDocLinks(it.docLinks, it.docLink);
     return it;
   }
   private bugPath(id: string): string {
@@ -390,7 +391,7 @@ export class Store {
     estimate?: number | null;
     fixesBug?: string[];
     docLink?: string | null;
-    docLinks?: WorkItemDocLink[];
+    docLinks?: DocLinkInput[];
     author?: string;
   }): Promise<WorkItem> {
     const author = input.author ?? this.agentName;
@@ -414,6 +415,12 @@ export class Store {
         }
       }
       const id = await this.nextId('WI');
+      // Every item starts with the two default slots; legacy docLink / parent
+      // links feed the same merge so MCP, CLI and Web stay consistent.
+      const docs = applyDocLinkPatch(defaultDocLinks(), {
+        docLink: input.docLink ?? parent?.docLink,
+        docLinks: input.docLinks ?? parent?.docLinks,
+      });
       const item: Wi = {
         schema: 'workitem',
         id,
@@ -429,8 +436,8 @@ export class Store {
         tags: input.tags ?? [...(parent?.tags ?? [])],
         estimate: input.estimate ?? null,
         fixesBug: input.fixesBug ?? [],
-        docLink: input.docLink ?? parent?.docLink ?? null,
-        docLinks: cleanDocLinks(input.docLinks ?? parent?.docLinks),
+        docLink: docs.docLink,
+        docLinks: docs.docLinks,
         createdBy: author,
         createdAt: now,
         updatedAt: now,
@@ -516,7 +523,7 @@ export class Store {
    * guarded: writing them through a raw patch is how a board ends up with one
    * half of a link — use `moveWorkItem` and `decomposeWorkItem` instead.
    */
-  async updateWorkItem(id: string, patch: Partial<WorkItem>, author?: string): Promise<WorkItem> {
+  async updateWorkItem(id: string, patch: Partial<WorkItem> & { docLinks?: DocLinkInput[] }, author?: string): Promise<WorkItem> {
     const existing = await this.getWorkItem(id);
     if (!existing) throw new Error(`work item not found: ${id}`);
     if (patch.parent !== undefined && patch.parent !== existing.parent) {
@@ -534,8 +541,13 @@ export class Store {
     const updated = { ...existing, ...patch, id, parent: existing.parent, children: existing.children, updatedAt: NOW() } as WorkItem;
     // Never allow status to drift away from valid enum via raw patch.
     if (patch.status) updated.status = patch.status;
-    // Labeled links arrive from MCP/REST/Web alike: trim and drop empty pairs.
-    if (patch.docLinks !== undefined) updated.docLinks = cleanDocLinks(patch.docLinks);
+    // Doc links arrive from MCP/REST/Web alike: reserved slots update in place,
+    // custom entries replace the extras list, docLink mirrors the system slot.
+    if (patch.docLinks !== undefined || patch.docLink !== undefined) {
+      const docs = applyDocLinkPatch(existing.docLinks, patch);
+      updated.docLinks = docs.docLinks;
+      updated.docLink = docs.docLink;
+    }
     return this.tx(async () => {
       await this.writeJson(this.wiPath(id), updated);
       return updated;
@@ -669,7 +681,7 @@ export class Store {
           estimate: null,
           fixesBug: [],
           docLink: parent.docLink ?? null,
-          docLinks: cleanDocLinks(parent.docLinks),
+          docLinks: normalizeDocLinks(parent.docLinks),
           createdBy: authorName,
           createdAt: now,
           updatedAt: now,
@@ -2396,11 +2408,84 @@ function clip(s: string, n = 48): string {
   return c.length > n ? c.slice(0, n - 1) + '…' : c;
 }
 
-/** Trim label/url pairs and drop empty ones; shared by the create/update paths. */
-function cleanDocLinks(links: WorkItemDocLink[] | null | undefined): WorkItemDocLink[] {
+/** Loose link shape accepted from MCP/REST/Web before normalization. */
+export interface DocLinkInput {
+  key?: string;
+  label?: string;
+  url?: string;
+}
+
+/** Trim label/url pairs and drop empty ones; shared by the extras merge path. */
+function cleanDocLinks(links: DocLinkInput[] | null | undefined): { label: string; url: string }[] {
   return (links ?? [])
     .map((l) => ({ label: String(l?.label ?? '').trim(), url: String(l?.url ?? '').trim() }))
     .filter((l) => l.label && l.url);
+}
+
+/** The two default slots every work item carries, unfilled. */
+function defaultDocLinks(): WorkItemDocLink[] {
+  return [
+    { key: 'product', label: DEFAULT_DOC_LINK_LABELS.product, url: '' },
+    { key: 'system', label: DEFAULT_DOC_LINK_LABELS.system, url: '' },
+  ];
+}
+
+/**
+ * Normalize a stored/legacy link list: the reserved product/system slots always
+ * come first with canonical labels, extras follow as cleaned `custom` entries.
+ * A legacy `docLink` fills the system slot when that slot is still empty.
+ */
+function normalizeDocLinks(
+  links: DocLinkInput[] | null | undefined,
+  legacyDocLink?: string | null,
+): WorkItemDocLink[] {
+  const slots = defaultDocLinks();
+  const extras: WorkItemDocLink[] = [];
+  for (const l of links ?? []) {
+    const url = String(l?.url ?? '').trim();
+    if (l?.key === 'product' || l?.key === 'system') {
+      slots.find((s) => s.key === l.key)!.url = url;
+    } else {
+      const label = String(l?.label ?? '').trim();
+      if (label && url) extras.push({ key: 'custom', label, url });
+    }
+  }
+  if (!slots[1].url && legacyDocLink) slots[1].url = String(legacyDocLink).trim();
+  return [...slots, ...extras];
+}
+
+/**
+ * Apply a doc-link patch onto an existing list.
+ * - `docLink` (legacy) writes the system slot.
+ * - `docLinks` entries with key product/system update those slots; `custom`
+ *   entries replace the extras list (an empty array clears extras; a patch
+ *   carrying only reserved entries leaves extras untouched).
+ * The returned `docLink` mirrors the system slot so legacy readers stay correct.
+ */
+function applyDocLinkPatch(
+  existing: WorkItemDocLink[] | null | undefined,
+  patch: { docLink?: string | null; docLinks?: DocLinkInput[] },
+): { docLinks: WorkItemDocLink[]; docLink: string | null } {
+  let links = normalizeDocLinks(existing);
+  if (patch.docLink !== undefined) {
+    const url = String(patch.docLink ?? '').trim();
+    links = links.map((l) => (l.key === 'system' ? { ...l, url } : l));
+  }
+  if (patch.docLinks !== undefined) {
+    const given = patch.docLinks ?? [];
+    const reserved = given.filter((l) => l.key === 'product' || l.key === 'system');
+    const customs = given.filter((l) => l.key !== 'product' && l.key !== 'system');
+    links = links.map((l) => {
+      const r = reserved.find((x) => x.key === l.key);
+      return r ? { ...l, url: String(r.url ?? '').trim() } : l;
+    });
+    if (given.length === 0 || customs.length) {
+      const extras = cleanDocLinks(customs).map((l) => ({ ...l, key: 'custom' as const }));
+      links = [...links.filter((l) => l.key !== 'custom'), ...extras];
+    }
+  }
+  const system = links.find((l) => l.key === 'system')!;
+  return { docLinks: links, docLink: system.url || null };
 }
 
 /** Input accepted by `Store.recordTestRun`. */

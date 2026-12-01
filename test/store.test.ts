@@ -409,43 +409,65 @@ describe('board summary', () => {
   });
 });
 
-describe('work item document links (on demand)', () => {
-  it('creates with labeled links and drops empty pairs', async () => {
+describe('work item document links (default slots + extras)', () => {
+  it('always carries the two default slots, unfilled', async () => {
+    const item = await store.createWorkItem({ title: 'Bare' });
+    expect(item.docLinks).toEqual([
+      { key: 'product', label: '产品设计文档', url: '' },
+      { key: 'system', label: '系统设计文档', url: '' },
+    ]);
+    expect(item.docLink).toBeNull();
+  });
+
+  it('fills slots via docLinks keys and legacy docLink; mirrors docLink', async () => {
     const item = await store.createWorkItem({
       title: 'With docs',
+      docLink: 'https://a.example/sys',
       docLinks: [
-        { label: ' 产品设计文档 ', url: ' https://a.example/prd ' },
-        { label: '系统设计文档', url: 'slug=system-design' },
+        { key: 'product', url: ' https://a.example/prd ' },
+        { label: ' 接口文档 ', url: ' https://a.example/api ' },
         { label: '   ', url: 'https://drop.me' }, // dropped: empty label
-        { label: 'no url', url: '  ' }, // dropped: empty url
       ],
     });
     expect(item.docLinks).toEqual([
-      { label: '产品设计文档', url: 'https://a.example/prd' },
-      { label: '系统设计文档', url: 'slug=system-design' },
+      { key: 'product', label: '产品设计文档', url: 'https://a.example/prd' },
+      { key: 'system', label: '系统设计文档', url: 'https://a.example/sys' },
+      { key: 'custom', label: '接口文档', url: 'https://a.example/api' },
     ]);
+    expect(item.docLink).toBe('https://a.example/sys');
   });
 
-  it('replaces and clears the list through update; other patches keep it', async () => {
-    const item = await store.createWorkItem({ title: 'T', docLinks: [{ label: 'a', url: 'u' }] });
-    const replaced = await store.updateWorkItem(item.id, { docLinks: [{ label: 'b', url: 'v' }] });
-    expect(replaced.docLinks).toEqual([{ label: 'b', url: 'v' }]);
-    const kept = await store.updateWorkItem(item.id, { title: 'T2' });
-    expect(kept.docLinks).toEqual([{ label: 'b', url: 'v' }]);
+  it('reserved-only patch keeps extras; custom patch replaces extras; [] clears them', async () => {
+    const item = await store.createWorkItem({
+      title: 'T',
+      docLinks: [{ key: 'product', url: 'p' }, { label: 'a', url: 'u' }],
+    });
+    const slot = await store.updateWorkItem(item.id, { docLinks: [{ key: 'system', url: 's' }] });
+    expect(slot.docLinks.map((l) => l.url)).toEqual(['p', 's', 'u']);
+    expect(slot.docLink).toBe('s');
+    const replaced = await store.updateWorkItem(item.id, { docLinks: [{ key: 'custom', label: 'b', url: 'v' }] });
+    expect(replaced.docLinks.slice(2)).toEqual([{ key: 'custom', label: 'b', url: 'v' }]);
     const cleared = await store.updateWorkItem(item.id, { docLinks: [] });
-    expect(cleared.docLinks).toEqual([]);
+    expect(cleared.docLinks).toHaveLength(2);
+    const kept = await store.updateWorkItem(item.id, { title: 'T2' });
+    expect(kept.docLinks).toHaveLength(2);
+    const legacy = await store.updateWorkItem(item.id, { docLink: 'x' });
+    expect(legacy.docLinks[1].url).toBe('x');
+    expect(legacy.docLink).toBe('x');
   });
 
-  it('inherits links on decompose and normalizes legacy records without the field', async () => {
-    const item = await store.createWorkItem({ title: 'Legacy', docLinks: [{ label: 'prd', url: 'u' }] });
+  it('inherits links on decompose and normalizes legacy records', async () => {
+    const item = await store.createWorkItem({ title: 'Legacy', docLink: 'u' });
     const { children } = await store.decomposeWorkItem(item.id, [{ title: 'sub' }]);
-    expect(children[0].docLinks).toEqual([{ label: 'prd', url: 'u' }]);
-    // Simulate a record written before the feature existed.
+    expect(children[0].docLinks[1].url).toBe('u');
+    // Simulate a record written before the slots existed.
     const p = path.join(dir, 'workitems', `${item.id}.json`);
     const raw = JSON.parse(await readFile(p, 'utf8'));
     delete raw.docLinks;
     await writeFile(p, JSON.stringify(raw));
-    expect((await store.getWorkItem(item.id))?.docLinks).toEqual([]);
-    expect((await store.listWorkItems()).find((i) => i.id === item.id)?.docLinks).toEqual([]);
+    const read = await store.getWorkItem(item.id);
+    expect(read?.docLinks.map((l) => l.key)).toEqual(['product', 'system']);
+    expect(read?.docLinks[1].url).toBe('u');
+    expect((await store.listWorkItems()).find((i) => i.id === item.id)?.docLinks).toHaveLength(2);
   });
 });

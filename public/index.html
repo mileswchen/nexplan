@@ -466,7 +466,8 @@ const I18N = {
     confirm_del_proj: 'Delete project {x}?', confirm_del_user: 'Delete user {x}?',
     form_new_item: 'New work item', form_title: 'Title', form_type: 'Type', form_priority: 'Priority',
     form_tags: 'Tags (comma-separated)', form_desc: 'Description', form_doc_link: 'Design document link (URL)', create: 'Create', open_doc: 'Open doc', doc_not_found: 'Document not found / cannot open',
-    doc_links: 'Document links (on demand)', doc_links_empty: 'No extra links yet',
+    doc_product: 'Product design doc', doc_system: 'System design doc',
+    doc_links: 'Other document links (on demand)', doc_links_empty: 'No extra links yet',
     doc_label_ph: 'Label (e.g. product design)', doc_url_ph: 'URL or doc slug…', doc_link_add: 'Add link', doc_link_del: 'Remove link',
     doc_link_need: 'Both a label and a URL are required',
     alert_title: 'Please enter a title', form_new_bug: 'Add bug',
@@ -569,7 +570,8 @@ const I18N = {
     confirm_del_proj: '删除项目 {x} ？', confirm_del_user: '删除用户 {x} ？',
     form_new_item: '新建待办', form_title: '标题', form_type: '类型', form_priority: '优先级',
     form_tags: '标签（逗号分隔）', form_desc: '描述', form_doc_link: '设计文档链接', create: '创建', open_doc: '打开文档', doc_not_found: '未找到文档，无法打开',
-    doc_links: '文档链接（按需添加）', doc_links_empty: '暂无附加链接',
+    doc_product: '产品设计文档', doc_system: '系统设计文档',
+    doc_links: '其他文档链接（按需添加）', doc_links_empty: '暂无附加链接',
     doc_label_ph: '名称（如 产品设计文档）', doc_url_ph: 'URL 或文档 slug…', doc_link_add: '添加链接', doc_link_del: '删除链接',
     doc_link_need: '名称与链接都需填写',
     alert_title: '请输入标题', form_new_bug: '录入缺陷',
@@ -898,7 +900,7 @@ function cardHtml(n) {
       ${n.assignee ? `<span class="assignee">@${esc(n.assignee)}</span>` : ''}
       ${(n.tags||[]).slice(0,2).map(t => `<span class="tag">#${esc(t)}</span>`).join('')}
       ${progressBadge(n)}
-      ${(n.docLink || (n.docLinks||[]).length) ? `<a href="#" class="card-doc" data-doclink="${esc(n.docLink || n.docLinks[0].url)}" title="${esc([n.docLink ? 'design: ' + n.docLink : null, ...(n.docLinks||[]).map(l => l.label + ': ' + l.url)].filter(Boolean).join('\n'))}">🔗${(n.docLinks||[]).length ? `<sup style="font-size:9px">${(n.docLinks||[]).length}</sup>` : ''}</a>` : ''}
+      ${(() => { const filled = (n.docLinks||[]).filter(l => l.url); const first = filled[0] || (n.docLink ? { url: n.docLink } : null); return first ? `<a href="#" class="card-doc" data-doclink="${esc(first.url)}" title="${esc(filled.length ? filled.map(l => docLabel(l) + ': ' + l.url).join('\n') : n.docLink)}">🔗${filled.length ? `<sup style="font-size:9px">${filled.length}</sup>` : ''}</a>` : ''; })()}
     </div>
   </div>`;
 }
@@ -968,13 +970,18 @@ async function openItem(id) {
           <button class="btn sm" id="w-sub-add">${t('hier_sub_add')}</button>
         </div>`}
     ${openChildren.length ? `<div class="muted" style="font-size:12px">${esc(fmt('hier_open_children', { x: openChildren.map(c => c.id).join(', ') }))}</div>` : ''}
-    <label>${t('form_doc_link')}</label>
+    <label>${t('doc_product')}</label>
     <div class="row" style="align-items:center">
-      <input type="text" id="w-doc" value="${esc(i.docLink||'')}" placeholder="https://…" style="flex:1" />
-      ${i.docLink ? `<a href="#" class="docview" id="w-doc-open" title="${esc(i.docLink)}">${t('open_doc')} ↗</a>` : ''}
+      <input type="text" id="dl-product" value="${esc(docSlot(i,'product').url)}" placeholder="${t('doc_url_ph')}" style="flex:1" />
+      ${docSlot(i,'product').url ? `<a href="#" class="docview" data-slot-open="product" title="${esc(docSlot(i,'product').url)}">${t('open_doc')} ↗</a>` : ''}
+    </div>
+    <label>${t('doc_system')}</label>
+    <div class="row" style="align-items:center">
+      <input type="text" id="dl-system" value="${esc(docSlot(i,'system').url)}" placeholder="${t('doc_url_ph')}" style="flex:1" />
+      ${docSlot(i,'system').url ? `<a href="#" class="docview" data-slot-open="system" title="${esc(docSlot(i,'system').url)}">${t('open_doc')} ↗</a>` : ''}
     </div>
     <label>${t('doc_links')}</label>
-    <div id="w-doclinks">${(i.docLinks||[]).map((l, idx) => `
+    <div id="w-doclinks">${docExtras(i).map((l, idx) => `
       <div class="row" style="align-items:center;margin:4px 0">
         <b style="flex:none;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px" title="${esc(l.label)}">${esc(l.label)}</b>
         <a href="#" class="docview" data-dl-open="${idx}" title="${esc(l.url)}" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(l.url)}</a>
@@ -1017,27 +1024,30 @@ async function openItem(id) {
     await api.send('/api/workitems/' + id + '?project=' + encodeURIComponent(project), 'PATCH', { status: e.target.value, author: 'user' });
     await refresh();
   };
-  $('#w-doc').onchange = async (e) => {
-    await api.send('/api/workitems/' + id + '?project=' + encodeURIComponent(project), 'PATCH', { docLink: e.target.value.trim() || null, author: 'user' });
-    await refresh();
-  };
-  const docOpen = $('#w-doc-open');
-  if (docOpen) docOpen.onclick = (e) => { e.preventDefault(); openDocLink($('#w-doc').value || i.docLink); };
-  // On-demand labeled document links: add / open / remove, whole-list PATCH.
-  const saveDocLinks = async (links) => {
-    await api.send('/api/workitems/' + id + '?project=' + encodeURIComponent(project), 'PATCH', { docLinks: links, author: 'user' });
+  // Default product/system slots edit in place; extras are replaced as a list.
+  // A reserved-only PATCH leaves extras untouched (store merge semantics).
+  const patchLinks = async (entries) => {
+    await api.send('/api/workitems/' + id + '?project=' + encodeURIComponent(project), 'PATCH', { docLinks: entries, author: 'user' });
     await openItem(id); await refresh();
   };
+  ['product', 'system'].forEach(k => {
+    $('#dl-' + k).onchange = (e) => patchLinks([{ key: k, url: e.target.value.trim() }]);
+  });
+  document.querySelectorAll('[data-slot-open]').forEach(a => {
+    a.onclick = (e) => { e.preventDefault(); openDocLink(docSlot(i, a.dataset.slotOpen).url); };
+  });
+  const extras = docExtras(i);
+  const extrasPayload = (list) => list.map(l => ({ key: 'custom', label: l.label, url: l.url }));
   document.querySelectorAll('#w-doclinks [data-dl-open]').forEach(a => {
-    a.onclick = (e) => { e.preventDefault(); openDocLink((i.docLinks||[])[+a.dataset.dlOpen].url); };
+    a.onclick = (e) => { e.preventDefault(); openDocLink(extras[+a.dataset.dlOpen].url); };
   });
   document.querySelectorAll('#w-doclinks [data-dl-del]').forEach(btn => {
-    btn.onclick = () => saveDocLinks((i.docLinks||[]).filter((_, idx) => idx !== +btn.dataset.dlDel));
+    btn.onclick = () => patchLinks(extrasPayload(extras.filter((_, idx) => idx !== +btn.dataset.dlDel)));
   });
   $('#dl-add').onclick = () => {
     const label = $('#dl-label').value.trim(), url = $('#dl-url').value.trim();
     if (!label || !url) { notify(t('doc_link_need')); return; }
-    saveDocLinks([...(i.docLinks||[]), { label, url }]);
+    patchLinks([...extrasPayload(extras), { key: 'custom', label, url }]);
   };
   $('#w-claim').onclick = async () => {
     const asg = prompt(t('claim_prompt'),'user');
@@ -1120,6 +1130,10 @@ function parentOptions(item) {
 // A design-document link can be an external URL, a bare NexPlan doc slug, or a
 // reference like "slug=<slug>" / "doc=<slug>". Normalize these before use.
 function docIsExternal(v) { return /^https?:\/\//i.test(v) || /^mailto:/i.test(v); }
+// Every work item carries the two default slots; extras are `custom` entries.
+function docSlot(i, k) { return (i.docLinks||[]).find(l => l.key === k) || { key: k, label: k, url: '' }; }
+function docExtras(i) { return (i.docLinks||[]).filter(l => l.key === 'custom'); }
+function docLabel(l) { return l.key === 'product' ? t('doc_product') : l.key === 'system' ? t('doc_system') : l.label; }
 function extractDocSlug(v) {
   const m = /^(?:slug|doc|docs?)\s*=\s*(.+)$/i.exec(v.trim());
   return (m ? m[1] : v).trim().replace(/\.md$/i, '');
@@ -2071,7 +2085,8 @@ function newItemForm() {
     <div class="row"><div style="flex:1"><label>${t('form_priority')}</label><select id="n-pri">${['P0','P1','P2','P3'].map(p=>`<option>${p}</option>`).join('')}</select></div>
       <div style="flex:1"><label>${t('form_tags')}</label><input type="text" id="n-tags" /></div></div>
     <label>${t('form_desc')}</label><textarea id="n-desc"></textarea>
-    <label>${t('form_doc_link')}</label><input type="text" id="n-doc" placeholder="https://…" />
+    <label>${t('doc_product')}</label><input type="text" id="n-doc-product" placeholder="${t('doc_url_ph')}" />
+    <label>${t('doc_system')}</label><input type="text" id="n-doc-system" placeholder="${t('doc_url_ph')}" />
     <div class="row" style="margin-top:12px"><button class="btn" id="n-cancel">${t('cancel')}</button>
       <button class="btn primary" id="n-save">${t('create')}</button></div>`);
   $('#n-cancel').onclick = closeModalX;
@@ -2080,7 +2095,7 @@ function newItemForm() {
     if (!title) return alert(t('alert_title'));
     await api.send('/api/workitems?project=' + encodeURIComponent(project), 'POST', { title, type: $('#n-type').value, priority: $('#n-pri').value,
       tags: $('#n-tags').value.split(',').map(t=>t.trim()).filter(Boolean), description: $('#n-desc').value,
-      docLink: $('#n-doc').value.trim() || null, author: 'user' });
+      docLinks: [{ key: 'product', url: $('#n-doc-product').value.trim() }, { key: 'system', url: $('#n-doc-system').value.trim() }], author: 'user' });
     closeModalX(); await refresh();
   };
 }
