@@ -743,7 +743,6 @@ async function initProjects() {
     // Tenant switch: drop every cached view/modal so nothing leaks across orgs.
     closeModal(); closeModalX();
     project = 'default';
-    await initProjects();
     await refresh();
   };
   const sel = $('#project-select');
@@ -1298,6 +1297,8 @@ function openDocModal(doc, proj) {
 }
 
 async function refresh() {
+  // Selectors always mirror the session (login/logout/org switch included).
+  await initProjects();
   await loadSummary();
   if (!$('#view-board').classList.contains('hidden')) { await loadCaseStatsByItem(); await loadBoard(); }
   if (!$('#view-bugs').classList.contains('hidden')) await loadBugs();
