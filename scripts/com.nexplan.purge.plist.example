@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  EXAMPLE ONLY — not installed by nexplan.
+  Scheduled physical cleanup of soft-deleted orgs (D6: 30-day retention).
+  Install deliberately, after reading prj doc "nexplan-tenant-ops-runbook":
+
+    cp scripts/com.nexplan.purge.plist.example ~/Library/LaunchAgents/com.nexplan.purge.plist
+    # edit BOARD path / node path / hour below, then:
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nexplan.purge.plist
+
+  Notes:
+  - Runs `purge-deleted-orgs.mjs --yes`: only orgs with status=deleted AND
+    updatedAt older than 30 days are removed; a verified backup is written to
+    <board>/.purge-backup-<ts>/ first. Active/suspended orgs are never touched.
+  - Schedule in a low-traffic window: the script git-commits the removal and a
+    concurrent service commit can lose the git lock race (job fails, retries next run).
+  - Remove with: launchctl bootout gui/$(id -u)/com.nexplan.purge
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.nexplan.purge</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/node</string>
+    <string>/Users/xiaomo-macpro/Documents/ccprj/nexplan/scripts/purge-deleted-orgs.mjs</string>
+    <string>/Users/xiaomo-macpro/nexplan-board/.nexplan</string>
+    <string>--yes</string>
+    <string>--days</string>
+    <string>30</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/Users/xiaomo-macpro/nexplan-board/purge.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/xiaomo-macpro/nexplan-board/purge.log</string>
+  <key>RunAtLoad</key>
+  <false/>
+</dict>
+</plist>
