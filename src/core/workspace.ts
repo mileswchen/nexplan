@@ -44,6 +44,11 @@ export interface WorkspaceConfig {
 
 const DEFAULT_PROJECT_KEY = 'default';
 const DEFAULT_ORG_KEY = 'default';
+const KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
+/** Sync path-safety gate: org/project keys double as directory names. */
+function assertKeySync(key: string, kind: 'org' | 'project'): void {
+  if (!key || !KEY_RE.test(key)) throw new Error(`invalid ${kind} key: "${key}" (use [a-zA-Z0-9_-])`);
+}
 const DEFAULT_USER_ROLES: UserRole[] = ['admin', 'member', 'viewer'];
 const DEFAULT_ADMIN_ID = 'admin';
 const DEFAULT_ADMIN_PASSWORD = 'admin';
@@ -77,9 +82,10 @@ export class Workspace {
   // ------------------------------------------------------------ lifecycle
 
   async init(): Promise<void> {
-    const projectsDir = path.join(this.root, 'projects');
+    // Only the user registry is pre-created; project dirs are created by the
+    // migration / createProject so a crashed-migration resume is not confused
+    // by an empty legacy projects/ dir.
     const usersDir = path.join(this.root, 'users');
-    await fs.mkdir(projectsDir, { recursive: true });
     await fs.mkdir(usersDir, { recursive: true });
     await this.git.init({ atCwd: true });
 
@@ -97,10 +103,12 @@ export class Workspace {
     // root, before projects existed) into projects/default.
     await this.migrateLegacy();
 
-    await this.ensureDefaultProject();
     await this.ensureAdminExists();
     // Upgrade legacy single-board data into orgs/default (zero-loss, idempotent).
+    // Runs before ensureDefaultProject so a crashed mid-migration resume does
+    // not re-create a legacy projects/ dir that would block the rename.
     await this.migrateToOrgs({ dryRun: process.env.NEXPLAN_MIGRATE_DRYRUN === '1' });
+    await this.ensureDefaultProject();
     await this.commitMeta('workspace: init');
   }
 
@@ -207,16 +215,20 @@ export class Workspace {
   }
 
   private projectDir(key: string, org?: string): string {
+    assertKeySync(key, 'project');
     return path.join(this.boardRoot(org), key);
   }
 
   /** Projects root for an org: orgs/<org>/projects in schema 2, legacy projects/ otherwise. */
   private boardRoot(org?: string): string {
     if (!this.orgLayout) return path.join(this.root, 'projects');
-    return path.join(this.root, 'orgs', org || this.defaultOrgKey, 'projects');
+    const o = org || this.defaultOrgKey;
+    assertKeySync(o, 'org');
+    return path.join(this.root, 'orgs', o, 'projects');
   }
 
   private orgDir(key: string): string {
+    assertKeySync(key, 'org');
     return path.join(this.root, 'orgs', key);
   }
 
@@ -237,6 +249,7 @@ export class Workspace {
   }
 
   async getProject(key: string, org?: string): Promise<Project | null> {
+    if (!KEY_RE.test(key)) return null;
     const p = await this.readJson<Project>(path.join(this.projectDir(key, org), 'project.json'));
     return p ?? null;
   }
@@ -619,15 +632,16 @@ export class Workspace {
   // ------------------------------------------------------------ migration (zero-loss)
 
   /** Per-project entity counts + counters + user credential hashes, layout-aware. */
-  private async snapshotLayout(): Promise<Record<string, unknown>> {
+  private async snapshotLayout(projectsRoot?: string): Promise<Record<string, unknown>> {
+    const root = projectsRoot ?? this.boardRoot();
     const snap: Record<string, unknown> = {};
     const projects: Record<string, unknown> = {};
-    for (const key of (await this.readDir(this.boardRoot())).filter((k) => !k.startsWith('.'))) {
+    for (const key of (await this.readDir(root)).filter((k) => !k.startsWith('.'))) {
       const entry: Record<string, unknown> = {};
       for (const d of ['workitems', 'bugs', 'docs', 'testcases', 'testruns', 'plans', 'archive']) {
-        entry[d] = (await this.readDir(path.join(this.boardRoot(), key, d))).filter((x) => !x.startsWith('.')).sort();
+        entry[d] = (await this.readDir(path.join(root, key, d))).filter((x) => !x.startsWith('.')).sort();
       }
-      entry.counters = await this.readJson(path.join(this.boardRoot(), key, '.counters.json'));
+      entry.counters = await this.readJson(path.join(root, key, '.counters.json'));
       projects[key] = entry;
     }
     snap.projects = projects;
@@ -685,7 +699,8 @@ export class Workspace {
     if (!hasLegacy && !partial) {
       // Nothing to move (fresh workspace): still adopt the org layout.
     }
-    const before = await this.snapshotLayout();
+    // Resume-safe: before-snapshot reads wherever the data currently lives.
+    const before = await this.snapshotLayout(hasLegacy ? legacyProjects : orgProjects);
     if (opts.dryRun) return { migrated: false, dryRun: true };
     const lock = path.join(this.root, '.migrate.lock');
     if (await this.exists(lock)) throw new Error('migration already in progress (.migrate.lock present)');
@@ -719,7 +734,7 @@ export class Workspace {
         orgs: [DEFAULT_ORG_KEY],
       });
       await this.loadConfig();
-      const after = await this.snapshotLayout();
+      const after = await this.snapshotLayout(orgProjects);
       if (JSON.stringify(before) !== JSON.stringify(after)) {
         if (await this.exists(orgProjects)) await fs.rename(orgProjects, legacyProjects);
         await this.writeJson(path.join(this.root, 'workspace.json'), cfg);
