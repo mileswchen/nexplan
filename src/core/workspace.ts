@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
 import { Git } from './git.js';
 import { Store } from './store.js';
 import { NOW } from './frontmatter.js';
@@ -11,6 +12,7 @@ import {
   OrgMeta,
   OrgMember,
   AuditEvent,
+  DocShare,
   OrgStatus,
   Project,
   ProjectSummary,
@@ -677,6 +679,13 @@ export class Workspace {
 
   private async appendAudit(file: string, ev: AuditEvent): Promise<void> {
     await fs.mkdir(path.dirname(file), { recursive: true });
+    // Rotation: keep the live file bounded; the previous generation stays for export.
+    try {
+      const raw = await fs.readFile(file, 'utf8');
+      if (raw.split('\n').filter(Boolean).length > 5000) {
+        await fs.rename(file, file.replace(/\.jsonl$/, '.1.jsonl'));
+      }
+    } catch { /* first write */ }
     await fs.appendFile(file, JSON.stringify(ev) + '\n', 'utf8');
   }
 
@@ -709,6 +718,207 @@ export class Workspace {
 
   async listOrgAudit(org: string, limit = 200): Promise<AuditEvent[]> {
     return this.readAudit(path.join(this.orgDir(org), 'audit.jsonl'), limit);
+  }
+
+// ------------------------------------------------------------ P2: transfer / shares / usage / export
+
+  private async hashFiles(dir: string, rels: string[]): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    for (const rel of rels) out[rel] = createHash('sha256').update(await fs.readFile(path.join(dir, rel))).digest('hex');
+    return out;
+  }
+
+  private async dirBytes(dir: string): Promise<number> {
+    let total = 0;
+    for (const rel of await this.walkFiles(dir)) {
+      if (rel.split(path.sep).includes('.git')) continue;
+      total += (await fs.stat(path.join(dir, rel))).size;
+    }
+    return total;
+  }
+
+  /** Rewrite three-segment nexplan:// links of one project after a cross-org move. */
+  private async rewriteOrgLinks(dir: string, fromOrg: string, toOrg: string, key: string): Promise<number> {
+    const needle = `nexplan://${fromOrg}/${key}/doc/`;
+    const repl = `nexplan://${toOrg}/${key}/doc/`;
+    let n = 0;
+    for (const rel of await this.walkFiles(dir)) {
+      if (!/\.(json|md)$/i.test(rel)) continue;
+      const p = path.join(dir, rel);
+      const raw = await fs.readFile(p, 'utf8');
+      if (!raw.includes(needle)) continue;
+      const hits = raw.split(needle).length - 1;
+      await fs.writeFile(p, raw.split(needle).join(repl), 'utf8');
+      n += hits;
+    }
+    return n;
+  }
+
+  /** F13: move a project between orgs (super, management plane), zero-loss verified. */
+  async transferProject(
+    fromOrg: string,
+    key: string,
+    toOrg: string,
+    actor?: string,
+  ): Promise<{ project: string; from: string; to: string; membersAdded: string[]; linksRewritten: number }> {
+    if (!(await this.isSuper(actor))) throw new Error('platform admin required to transfer a project');
+    const src = await this.getOrg(fromOrg);
+    const dst = await this.getOrg(toOrg);
+    if (!src || !dst) throw new Error(`org not found: ${!src ? fromOrg : toOrg}`);
+    if (src.status !== 'active' || dst.status !== 'active') throw new Error('org suspended or deleted: transfer refused');
+    if (fromOrg === toOrg) throw new Error('source and target org are the same');
+    const project = await this.getProject(key, fromOrg);
+    if (!project) throw new Error(`project not found: ${key}`);
+    if (await this.getProject(key, toOrg)) throw new Error(`project already exists in target org: ${key}`);
+    const srcDir = this.projectDir(key, fromOrg);
+    const dstDir = this.projectDir(key, toOrg);
+    const before = await this.walkFiles(srcDir);
+    const beforeHash = await this.hashFiles(srcDir, before);
+    await fs.rename(srcDir, dstDir);
+    const after = await this.walkFiles(dstDir);
+    const afterHash = await this.hashFiles(dstDir, after);
+    if (JSON.stringify(before) !== JSON.stringify(after) || JSON.stringify(beforeHash) !== JSON.stringify(afterHash)) {
+      await fs.rename(dstDir, srcDir);
+      throw new Error('transfer verification failed; rolled back');
+    }
+    for (const ck of [...this.stores.keys()]) {
+      if (ck === `${fromOrg}/${key}` || ck === `${toOrg}/${key}`) this.stores.delete(ck);
+    }
+    // Member rewrite: project roster gains target-org membership where missing.
+    const membersAdded: string[] = [];
+    const dstMembers = await this.getMembers(toOrg);
+    for (const uid of project.members ?? []) {
+      if (!dstMembers[uid] && (await this.getUser(uid))) {
+        dstMembers[uid] = { role: 'member', joinedAt: NOW() };
+        membersAdded.push(uid);
+      }
+    }
+    if (membersAdded.length) await this.writeJson(path.join(this.orgDir(toOrg), 'members.json'), dstMembers);
+    const linksRewritten = await this.rewriteOrgLinks(dstDir, fromOrg, toOrg, key);
+    await this.commitAll(`org: transfer project ${key} ${fromOrg} → ${toOrg}`);
+    await this.auditPlatform('org.transfer', { actor, org: toOrg, target: key, detail: `${fromOrg} → ${toOrg}` });
+    return { project: key, from: fromOrg, to: toOrg, membersAdded, linksRewritten };
+  }
+
+  async getShares(org: string): Promise<Record<string, DocShare>> {
+    return (await this.readJson<Record<string, DocShare>>(path.join(this.orgDir(org), 'shares.json'))) ?? {};
+  }
+
+  /** F14: explicit read-only cross-org doc share with expiry (org admin). */
+  async createShare(org: string, project: string, slug: string, ttlHours: number, actor?: string): Promise<DocShare> {
+    await this.assertOrgAdmin(org, actor);
+    const meta = await this.getOrg(org);
+    if (!meta || meta.status !== 'active') throw new Error(`org not found: ${org}`);
+    const doc = await this.getStore(project, org).getDoc(slug);
+    if (!doc) throw new Error(`doc not found: ${slug}`);
+    const hours = Math.min(Math.max(Number(ttlHours) || 24, 1), 24 * 30);
+    const share: DocShare = {
+      token: randomBytes(12).toString('hex'),
+      project,
+      slug,
+      createdAt: NOW(),
+      expiresAt: new Date(Date.now() + hours * 3600_000).toISOString(),
+      createdBy: actor,
+    };
+    const shares = await this.getShares(org);
+    shares[share.token] = share;
+    await this.writeJson(path.join(this.orgDir(org), 'shares.json'), shares);
+    await this.commitMeta(`org: ${org} share ${project}/${slug}`);
+    await this.auditOrg(org, 'share.create', { actor, target: `${project}/${slug}`, detail: share.expiresAt });
+    return share;
+  }
+
+  async listShares(org: string): Promise<DocShare[]> {
+    return Object.values(await this.getShares(org)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async revokeShare(org: string, token: string, actor?: string): Promise<void> {
+    await this.assertOrgAdmin(org, actor);
+    const shares = await this.getShares(org);
+    if (!shares[token]) throw new Error(`share not found: ${token}`);
+    shares[token] = { ...shares[token], revokedAt: NOW() };
+    await this.writeJson(path.join(this.orgDir(org), 'shares.json'), shares);
+    await this.commitMeta(`org: ${org} share revoked`);
+    await this.auditOrg(org, 'share.revoke', { actor, target: token });
+  }
+
+  /** Resolve a public share token; null when missing/revoked/expired/org inactive. */
+  async resolveShare(token: string): Promise<{ org: string; share: DocShare } | null> {
+    for (const org of await this.listOrgKeys()) {
+      const share = (await this.getShares(org))[token];
+      if (!share) continue;
+      const meta = await this.getOrg(org);
+      if (!meta || meta.status !== 'active') return null;
+      if (share.revokedAt || new Date(share.expiresAt).getTime() < Date.now()) return null;
+      return { org, share };
+    }
+    return null;
+  }
+
+  /** F15: per-org usage report (counts + members + bytes + shares). */
+  async orgUsage(org: string): Promise<{
+    org: string;
+    members: number;
+    shares: number;
+    bytes: number;
+    projects: Array<{ key: string; summary: ProjectSummary }>;
+  }> {
+    const meta = await this.getOrg(org);
+    if (!meta) throw new Error(`org not found: ${org}`);
+    const projects = [];
+    for (const p of await this.listProjects(org)) projects.push({ key: p.key, summary: await this.summary(p.key, org) });
+    return {
+      org,
+      members: Object.keys(await this.getMembers(org)).length,
+      shares: Object.keys(await this.getShares(org)).length,
+      bytes: await this.dirBytes(this.orgDir(org)),
+      projects,
+    };
+  }
+
+  /** F16/D6: physical cleanup of soft-deleted orgs past the retention window. */
+  async purgeDeletedOrgs(candidates: string[], days = 30): Promise<{ purged: string[]; backupDir: string }> {
+    const cutoff = Date.now() - days * 86400_000;
+    const eligible: string[] = [];
+    for (const key of candidates) {
+      const meta = await this.getOrg(key);
+      if (meta?.status === 'deleted' && new Date(meta.updatedAt).getTime() <= cutoff) eligible.push(key);
+    }
+    if (!eligible.length) return { purged: [], backupDir: '' };
+    const backupDir = path.join(this.root, `.purge-backup-${Date.now()}`);
+    await fs.mkdir(backupDir, { recursive: true });
+    for (const key of eligible) {
+      const src = this.orgDir(key);
+      const dst = path.join(backupDir, key);
+      await fs.cp(src, dst, { recursive: true });
+      const a = await this.walkFiles(src);
+      const b = await this.walkFiles(dst);
+      if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`purge backup incomplete: ${key}`);
+      const ha = await this.hashFiles(src, a);
+      const hb = await this.hashFiles(dst, b);
+      if (JSON.stringify(ha) !== JSON.stringify(hb)) throw new Error(`purge backup mismatch: ${key}`);
+    }
+    for (const key of eligible) {
+      await fs.rm(this.orgDir(key), { recursive: true, force: true });
+      for (const ck of [...this.stores.keys()]) if (ck.startsWith(`${key}/`)) this.stores.delete(ck);
+    }
+    const cfg = await this.loadConfig();
+    cfg.orgs = (cfg.orgs ?? []).filter((k) => !eligible.includes(k));
+    await this.writeJson(path.join(this.root, 'workspace.json'), cfg);
+    await this.loadConfig();
+    await this.commitAll(`org: purge deleted ${eligible.join(', ')}`);
+    for (const key of eligible) await this.auditPlatform('org.purge', { org: key, detail: `${days}d retention` });
+    return { purged: eligible, backupDir };
+  }
+
+  /** F16: export is allowed for super or the org's own admin, even suspended/deleted. */
+  async assertOrgExport(org: string, actor?: string): Promise<string> {
+    const meta = await this.getOrg(org);
+    if (!meta) throw new Error(`org not found: ${org}`);
+    if (await this.isSuper(actor)) return this.orgDir(org);
+    const m = (await this.getMembers(org))[actor ?? ''];
+    if (!m || m.role !== 'admin') throw new Error(`org not found: ${org}`);
+    return this.orgDir(org);
   }
 
   // ------------------------------------------------------------ migration (zero-loss)

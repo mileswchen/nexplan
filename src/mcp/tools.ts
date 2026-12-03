@@ -846,6 +846,22 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
   );
 
   server.registerTool(
+    'nexplan_project_transfer',
+    {
+      title: 'Transfer a project across organizations',
+      description: 'Move a project (with its whole Store) to another org (platform admin only). Zero-loss verified; three-segment doc links rewritten; project roster gains target-org membership.',
+      inputSchema: z.object({
+        fromOrg: z.string().describe('Source organization key.'),
+        project: z.string().describe('Project key to move.'),
+        toOrg: z.string().describe('Target organization key.'),
+        author: z.string().optional(),
+      }),
+    },
+    async (args) =>
+      ok(await workspace.transferProject(args.fromOrg, args.project, args.toOrg, (args.author as string) || process.env.NEXPLAN_AGENT || 'agent')),
+  );
+
+  server.registerTool(
     'nexplan_user_list',
     { title: 'List users', description: 'List registered users (humans + agents).', inputSchema: z.object({}) },
     async () => ok(await workspace.listUsers()),

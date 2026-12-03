@@ -316,6 +316,17 @@ export interface User {
 export type OrgStatus = 'active' | 'suspended' | 'deleted';
 
 /** Organization metadata: `orgs/<key>/org.json`. */
+/** Explicit cross-org read-only doc share (F14): token-scoped, expiring, audited. */
+export interface DocShare {
+  token: string;
+  project: string;
+  slug: string;
+  createdAt: string;
+  expiresAt: string;
+  createdBy?: string;
+  revokedAt?: string;
+}
+
 /** Append-only audit record (R6): platform events at root, member/settings per org. */
 export interface AuditEvent {
   at: string;

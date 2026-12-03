@@ -207,3 +207,63 @@ describe('web multi-tenant P1: settings, audit, invite-create', () => {
     expect((sess.user as Json).mustChangePassword).toBe(true);
   });
 });
+
+describe('web multi-tenant P2: shares, usage, export, transfer', () => {
+  it('F14 share lifecycle over REST incl. anonymous public read', async () => {
+    expect((await req('POST', '/api/orgs/acme/projects/api/docs/acme-design/share', { ttlHours: 24 }, 'alice')).status).toBe(403);
+    const created = await req('POST', '/api/orgs/acme/projects/api/docs/acme-design/share', { ttlHours: 24 });
+    expect(created.status).toBe(201);
+    const token = created.body.token as string;
+    // anonymous (no cookie) public read
+    const pub = await req('GET', '/api/shared/' + token, undefined, 'nobody');
+    expect(pub.status).toBe(200);
+    expect(pub.body.title).toBe('Acme design');
+    expect(pub.body.org).toBe('acme');
+    // viewer page served without auth
+    const page = await fetch(base + '/shared/' + token);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('read-only share');
+    // revoke → public read 404
+    expect((await req('DELETE', '/api/orgs/acme/shares/' + token)).status).toBe(200);
+    expect((await req('GET', '/api/shared/' + token, undefined, 'nobody')).status).toBe(404);
+    const audit = (await req('GET', '/api/orgs/acme/audit')).body as unknown as Json[];
+    expect(audit.some((e) => e.action === 'share.create')).toBe(true);
+    expect(audit.some((e) => e.action === 'share.revoke')).toBe(true);
+    const plat = (await req('GET', '/api/admin/audit')).body as unknown as Json[];
+    expect(plat.some((e) => e.action === 'shared.access')).toBe(true);
+  });
+
+  it('F15 usage endpoints scoped by role', async () => {
+    expect((await req('GET', '/api/orgs/acme/usage', undefined, 'alice')).status).toBe(403);
+    const u = await req('GET', '/api/orgs/acme/usage');
+    expect(u.status).toBe(200);
+    expect((u.body.projects as Json[]).map((p) => p.key).sort()).toEqual(['api', 'default']);
+    expect((await req('GET', '/api/admin/usage', undefined, 'alice')).status).toBe(403);
+    const all = await req('GET', '/api/admin/usage');
+    expect((all.body as unknown as Json[]).map((x) => x.org).sort()).toEqual(['acme', 'default', 'globex']);
+  });
+
+  it('F16 export streams a gzip for super/own admin only', async () => {
+    expect((await req('GET', '/api/orgs/acme/export', undefined, 'alice')).status).toBe(404);
+    const res = await fetch(base + '/api/orgs/acme/export', { headers: { cookie: jar.admin } });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('gzip');
+    const buf = Buffer.from(await res.arrayBuffer());
+    expect(buf.length).toBeGreaterThan(100);
+    expect(buf[0]).toBe(0x1f); // gzip magic
+    expect(buf[1]).toBe(0x8b);
+  });
+
+  it('F13 transfer over REST moves data and denies non-super', async () => {
+    expect((await req('POST', '/api/orgs/acme/projects/api/transfer', { targetOrg: 'globex' }, 'alice')).status).toBe(403);
+    const r = await req('POST', '/api/orgs/acme/projects/api/transfer', { targetOrg: 'globex' });
+    expect(r.status).toBe(200);
+    expect(r.body.to).toBe('globex');
+    // bob (globex member) now sees the moved records; alice lost them in acme
+    const items = (await req('GET', '/api/workitems?org=globex&project=api', undefined, 'bob')).body as unknown as Json[];
+    expect(items.map((i) => i.title)).toContain('acme secret');
+    expect((await req('GET', '/api/workitems?org=acme&project=api', undefined, 'alice')).status).toBe(404);
+    const plat = (await req('GET', '/api/admin/audit')).body as unknown as Json[];
+    expect(plat.some((e) => e.action === 'org.transfer')).toBe(true);
+  });
+});

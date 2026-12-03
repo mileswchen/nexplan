@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>NexPlan · shared doc</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.65 -apple-system, "Segoe UI", "PingFang SC", sans-serif; margin: 0; background: #f6f7f9; color: #1c2126; }
+  @media (prefers-color-scheme: dark) { body { background: #14171a; color: #e6e9ec; } .card { background: #1d2126 !important; border-color: #2c3238 !important; } }
+  .wrap { max-width: 860px; margin: 32px auto; padding: 0 16px; }
+  .card { background: #fff; border: 1px solid #e3e6ea; border-radius: 12px; padding: 28px 32px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  .meta { color: #7a838c; font-size: 12.5px; margin-bottom: 18px; }
+  .md h1, .md h2, .md h3 { margin: 20px 0 8px; }
+  .md code { background: rgba(127,127,127,.14); padding: 1px 5px; border-radius: 4px; font-family: ui-monospace, Menlo, monospace; font-size: .92em; }
+  .md pre { background: rgba(127,127,127,.12); padding: 12px; border-radius: 8px; overflow: auto; }
+  .md pre code { background: none; padding: 0; }
+  .md table { border-collapse: collapse; } .md td, .md th { border: 1px solid rgba(127,127,127,.3); padding: 5px 9px; }
+  .md blockquote { border-left: 3px solid rgba(127,127,127,.4); margin: 8px 0; padding: 2px 12px; color: #7a838c; }
+  .err { text-align: center; padding: 60px 0; color: #7a838c; }
+  .badge { display: inline-block; font-size: 11px; border: 1px solid rgba(127,127,127,.4); border-radius: 999px; padding: 1px 9px; margin-left: 8px; }
+</style>
+</head>
+<body>
+<div class="wrap"><div class="card" id="card"><div class="err">…</div></div></div>
+<script>
+const esc = (s) => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// Minimal markdown renderer (headings, fences, inline code/bold/links, lists, tables, quotes).
+function md(src) {
+  const lines = String(src || '').split('\n');
+  let out = [], inPre = false, pre = [], list = null, table = null;
+  const flushList = () => { if (list) { out.push('<' + list + '>' + listItems.join('') + '</' + list + '>'); list = null; listItems = []; } };
+  const flushTable = () => { if (table) { out.push('<table>' + table.map((r, i) => '<tr>' + r.map(c => (i === 0 ? '<th>' : '<td>') + inline(c) + (i === 0 ? '</th>' : '</td>')).join('') + '</tr>').join('') + '</table>'); table = null; } };
+  let listItems = [];
+  const inline = (s) => esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" rel="noopener">$1</a>');
+  for (const ln of lines) {
+    if (/^```/.test(ln)) { flushList(); flushTable(); if (inPre) { out.push('<pre><code>' + esc(pre.join('\n')) + '</code></pre>'); pre = []; } inPre = !inPre; continue; }
+    if (inPre) { pre.push(ln); continue; }
+    if (/^\s*\|.*\|\s*$/.test(ln)) { flushList(); const cells = ln.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim()); if (cells.every(c => /^:?-{2,}:?$/.test(c))) continue; (table = table || []).push(cells); continue; }
+    flushTable();
+    const h = /^(#{1,4})\s+(.*)$/.exec(ln);
+    if (h) { flushList(); out.push('<h' + h[1].length + '>' + inline(h[2]) + '</h' + h[1].length + '>'); continue; }
+    const li = /^\s*[-*]\s+(.*)$/.exec(ln);
+    if (li) { if (list !== 'ul') { flushList(); list = 'ul'; } listItems.push('<li>' + inline(li[1]) + '</li>'); continue; }
+    const ol = /^\s*\d+\.\s+(.*)$/.exec(ln);
+    if (ol) { if (list !== 'ol') { flushList(); list = 'ol'; } listItems.push('<li>' + inline(ol[1]) + '</li>'); continue; }
+    flushList();
+    if (/^>\s?/.test(ln)) { out.push('<blockquote>' + inline(ln.replace(/^>\s?/, '')) + '</blockquote>'); continue; }
+    if (/^\s*(-{3,}|\*{3,})\s*$/.test(ln)) { out.push('<hr/>'); continue; }
+    if (ln.trim() === '') continue;
+    out.push('<p>' + inline(ln) + '</p>');
+  }
+  flushList(); flushTable();
+  if (inPre) out.push('<pre><code>' + esc(pre.join('\n')) + '</code></pre>');
+  return out.join('\n');
+}
+(async () => {
+  const token = location.pathname.split('/').pop();
+  const card = document.getElementById('card');
+  try {
+    const r = await fetch('/api/shared/' + encodeURIComponent(token));
+    if (!r.ok) throw new Error();
+    const d = await r.json();
+    document.title = d.title + ' · NexPlan';
+    card.innerHTML = '<h1>' + esc(d.title) + '<span class="badge">read-only share</span></h1>' +
+      '<div class="meta">' + esc(d.org) + ' / ' + esc(d.project) + ' · ' + esc(d.slug) + ' · v' + d.version +
+      ' · expires ' + esc(new Date(d.expiresAt).toLocaleString()) + '</div>' +
+      '<div class="md">' + md(d.content) + '</div>';
+  } catch (e) {
+    card.innerHTML = '<div class="err">链接无效、已过期或已被撤销。<br/>This share link is invalid, expired or revoked.</div>';
+  }
+})();
+</script>
+</body>
+</html>

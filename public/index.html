@@ -424,6 +424,7 @@
       <button class="btn sm" data-asub="orgs" data-i18n="asub_orgs">Organizations</button>
     </div>
     <div id="asub-overview">
+    <div class="row" id="org-usage" style="margin-bottom:12px;gap:6px;flex-wrap:wrap"></div>
     <div class="panel" style="margin-bottom:16px">
       <div class="row" style="justify-content:space-between">
         <h2 style="margin:0" data-i18n="project_stats">Project statistics</h2>
@@ -478,6 +479,8 @@
           <button class="btn primary sm" id="set-save" data-i18n="save">Save</button>
         </div>
         <div class="muted" style="margin-top:8px;font-size:12px" data-i18n="set_hint">Overrides apply to every project in this organization; project-level overrides still win.</div>
+        <h3 style="margin:16px 0 6px" data-i18n="shares_title">Shared links</h3>
+        <div class="table-scroll"><table class="admin" id="share-table"></table></div>
       </div>
     </div>
     <div id="asub-audit" class="hidden">
@@ -572,6 +575,11 @@ const I18N = {
     audit_platform: 'Platform events', audit_org: 'Org events', audit_empty: 'No audit events yet',
     org_create: 'Create org', org_name_ph: 'display name', org_suspend: 'Suspend', org_resume: 'Resume', org_rename: 'Rename', org_rename_prompt: 'New org key:', confirm_org_suspend: 'Suspend org {x}? Members lose read/write until resumed.',
     login_pick_org: 'Choose your organization', saved: 'Saved',
+    chips_docs: 'Docs', proj_transfer: 'Transfer', proj_transfer_prompt: 'Target organization key:', proj_transferred: 'Project {a} transferred to {b}',
+    org_usage: 'Usage', org_export: 'Export', org_delete: 'Delete', confirm_org_delete: 'Soft-delete org {x}? It stays exportable for 30 days, then is physically purged.',
+    usage_members: 'Members', usage_projects: 'Projects', usage_bytes: 'Storage', usage_shares: 'Shares',
+    doc_share: 'Share', share_create: 'Create link', share_copy: 'Copy', share_copied: 'Link copied', share_expires: 'Expires', share_revoked: 'revoked', share_expired: 'expired', share_active: 'active', share_revoke: 'Revoke',
+    shares_title: 'Shared links', shares_empty: 'No shared links',
     doc_links: 'Other document links (on demand)', doc_links_empty: 'No extra links yet',
     doc_label_ph: 'Label (e.g. product design)', doc_url_ph: 'URL or doc slug…', doc_link_add: 'Add link', doc_link_del: 'Remove link',
     doc_link_need: 'Both a label and a URL are required',
@@ -683,6 +691,11 @@ const I18N = {
     audit_platform: '平台事件', audit_org: '组织事件', audit_empty: '暂无审计事件',
     org_create: '创建组织', org_name_ph: '显示名称', org_suspend: '停用', org_resume: '恢复', org_rename: '改名', org_rename_prompt: '新组织 key：', confirm_org_suspend: '停用组织 {x} ？恢复前成员无法读写。',
     login_pick_org: '选择进入的组织', saved: '已保存',
+    chips_docs: '文档', proj_transfer: '转移', proj_transfer_prompt: '目标组织 key：', proj_transferred: '项目 {a} 已转移至 {b}',
+    org_usage: '用量', org_export: '导出', org_delete: '删除', confirm_org_delete: '软删除组织 {x} ？30 天内仍可导出，之后物理清理。',
+    usage_members: '成员', usage_projects: '项目', usage_bytes: '存储', usage_shares: '共享',
+    doc_share: '共享', share_create: '生成链接', share_copy: '复制', share_copied: '链接已复制', share_expires: '过期时间', share_revoked: '已撤销', share_expired: '已过期', share_active: '生效中', share_revoke: '撤销',
+    shares_title: '共享链接', shares_empty: '暂无共享链接',
     doc_links: '其他文档链接（按需添加）', doc_links_empty: '暂无附加链接',
     doc_label_ph: '名称（如 产品设计文档）', doc_url_ph: 'URL 或文档 slug…', doc_link_add: '添加链接', doc_link_del: '删除链接',
     doc_link_need: '名称与链接都需填写',
@@ -1363,9 +1376,10 @@ function openDocModal(doc, proj) {
   modal.innerHTML = `
     <h3>${esc(doc.meta.title)} <span class="muted">${proj ? esc(proj) + ' · ' : ''}${esc(doc.slug)} · v${doc.meta.version}</span></h3>
     <div class="md">${renderMarkdown(doc.content)}</div>
-    <div class="row" style="margin-top:14px"><button class="btn" id="doc-modal-close">${t('close')}</button></div>`;
+    <div class="row" style="margin-top:14px"><button class="btn" id="doc-modal-close">${t('close')}</button><button class="btn" id="doc-share">${t('doc_share')}</button></div>`;
   $('.modal-bg').classList.add('open');
   $('#doc-modal-close').onclick = closeModal;
+  $('#doc-share').onclick = () => shareForm(doc, proj);
   renderMermaid();
 }
 
@@ -1750,6 +1764,14 @@ async function loadAdmin() {
   const w = await api.get('/api/workspace');
   const projects = w.projects, users = w.users;
 
+  // Org usage chips (org admin; super without membership gets nothing).
+  const usage = await api.get('/api/orgs/' + encodeURIComponent(org) + '/usage').catch(() => null);
+  $('#org-usage').innerHTML = usage ? `
+    <span class="chip">${t('usage_members')} <b>${usage.members}</b></span>
+    <span class="chip">${t('usage_projects')} <b>${usage.projects.length}</b></span>
+    <span class="chip">${t('usage_bytes')} <b>${(usage.bytes/1048576).toFixed(2)}MB</b></span>
+    <span class="chip">${t('usage_shares')} <b>${usage.shares}</b></span>` : '';
+
   // Per-project statistics cards.
   const stats = await api.get('/api/projects/stats');
   $('#project-stats').innerHTML = stats.map(p => {
@@ -1860,6 +1882,7 @@ async function loadAdmin() {
         <button class="btn sm primary" data-save-proj="${esc(p.key)}">${t('save')}</button>
         ${p.key!=='default' ? `<button class="btn sm" data-del-proj="${esc(p.key)}">${t('col_del')}</button>` : ''}
         ${p.key!==w.currentProject ? `<button class="btn sm" data-use-proj="${esc(p.key)}">${t('set_default')}</button>` : ''}
+        ${isSuper() ? `<button class="btn sm" data-xfer-proj="${esc(p.key)}">${t('proj_transfer')}</button>` : ''}
       </td></tr>`).join('') +
     `<tr><td colspan="4" class="muted" style="font-size:12px">${t('proj_edit_hint')}</td></tr>`;
   document.querySelectorAll('[data-save-proj]').forEach(b => b.onclick = async () => {
@@ -1887,6 +1910,13 @@ async function loadAdmin() {
   document.querySelectorAll('[data-use-proj]').forEach(b => b.onclick = async () => {
     await api.send('/api/workspace/default-project', 'POST', { key: b.dataset.useProj });
     await initProjects(); await refresh();
+  });
+  document.querySelectorAll('[data-xfer-proj]').forEach(b => b.onclick = async () => {
+    const to = prompt(t('proj_transfer_prompt'), '');
+    if (!to) return;
+    const r = await api.send('/api/orgs/' + encodeURIComponent(org) + '/projects/' + encodeURIComponent(b.dataset.xferProj) + '/transfer', 'POST', { targetOrg: to });
+    notify(fmt('proj_transferred', { a: r.project, b: r.to }));
+    await refresh();
   });
 
   $('#user-table').innerHTML =
@@ -1979,6 +2009,45 @@ async function loadOrgSettings(w) {
     notify(t('saved'));
     await refresh();
   };
+  const shares = await api.get('/api/orgs/' + encodeURIComponent(org) + '/shares').catch(() => []);
+  $('#share-table').innerHTML =
+    `<tr><th style="width:30%">${t('col_target')}</th><th style="width:24%">${t('share_expires')}</th><th style="width:24%">${t('col_status')}</th><th style="width:110px"></th></tr>` +
+    (shares.length ? shares.map(sh => `<tr>
+      <td>${esc(sh.project)}/${esc(sh.slug)}</td>
+      <td class="muted">${esc(dt(sh.expiresAt))}</td>
+      <td>${sh.revokedAt ? `<span class="badge sev-critical">${t('share_revoked')}</span>` : (new Date(sh.expiresAt) < new Date() ? `<span class="badge sev-major">${t('share_expired')}</span>` : `<span class="badge sev-minor">${t('share_active')}</span>`)}</td>
+      <td>${!sh.revokedAt ? `<button class="btn sm danger" data-shrev="${esc(sh.token)}">${t('share_revoke')}</button>` : ''}</td></tr>`).join('')
+      : `<tr><td colspan="4" class="empty">${t('shares_empty')}</td></tr>`);
+  document.querySelectorAll('[data-shrev]').forEach(b => b.onclick = async () => {
+    await api.send('/api/orgs/' + encodeURIComponent(org) + '/shares/' + encodeURIComponent(b.dataset.shrev), 'DELETE');
+    await loadOrgSettings(w);
+  });
+}
+
+// F14: create an expiring public read-only link for a doc.
+function shareForm(doc, proj) {
+  modalShell(`
+    <h3>${t('doc_share')} — ${esc(doc.meta.title)}</h3>
+    <div class="row" style="margin-top:10px;gap:8px">
+      <select id="share-ttl" class="cell" style="width:130px">
+        <option value="24">24h</option><option value="168">7d</option><option value="720">30d</option>
+      </select>
+      <button class="btn primary sm" id="share-create">${t('share_create')}</button>
+    </div>
+    <div id="share-result" style="margin-top:12px"></div>
+    <div class="row" style="margin-top:14px"><button class="btn" id="share-close">${t('close')}</button></div>`);
+  $('#share-close').onclick = closeModalX;
+  $('#share-create').onclick = async () => {
+    const sh = await api.send('/api/orgs/' + encodeURIComponent(org) + '/projects/' + encodeURIComponent(proj) + '/docs/' + encodeURIComponent(doc.slug) + '/share', 'POST', { ttlHours: Number($('#share-ttl').value) });
+    const url = location.origin + '/shared/' + sh.token;
+    $('#share-result').innerHTML = `
+      <div class="row" style="gap:6px"><input type="text" class="cell" id="share-url" style="flex:1" readonly value="${esc(url)}" /><button class="btn sm" id="share-copy">${t('share_copy')}</button></div>
+      <div class="muted" style="margin-top:6px;font-size:12px">${t('share_expires')}: ${esc(dt(sh.expiresAt))}</div>`;
+    $('#share-copy').onclick = async () => {
+      try { await navigator.clipboard.writeText(url); notify(t('share_copied')); }
+      catch (e) { $('#share-url').select(); document.execCommand('copy'); notify(t('share_copied')); }
+    };
+  };
 }
 
 async function loadAudit() {
@@ -2008,6 +2077,9 @@ async function loadOrgsAdmin() {
           ? `<button class="btn sm" data-osusp="${esc(o.key)}">${t('org_suspend')}</button>`
           : `<button class="btn sm primary" data-oresume="${esc(o.key)}">${t('org_resume')}</button>`}
         <button class="btn sm" data-orename="${esc(o.key)}">${t('org_rename')}</button>
+        <button class="btn sm" data-ousage="${esc(o.key)}">${t('org_usage')}</button>
+        <button class="btn sm" data-oexport="${esc(o.key)}">${t('org_export')}</button>
+        ${o.status!=='deleted' ? `<button class="btn sm danger" data-odel="${esc(o.key)}">${t('org_delete')}</button>` : ''}
       </td></tr>`).join('');
   document.querySelectorAll('[data-osusp]').forEach(b => b.onclick = async () => {
     if (confirm(fmt('confirm_org_suspend', { x: b.dataset.osusp }))) { await api.send('/api/orgs/' + encodeURIComponent(b.dataset.osusp), 'PATCH', { status: 'suspended' }); await loadOrgsAdmin(); await refresh(); }
@@ -2018,6 +2090,32 @@ async function loadOrgsAdmin() {
   document.querySelectorAll('[data-orename]').forEach(b => b.onclick = async () => {
     const nk = prompt(t('org_rename_prompt'), b.dataset.orename);
     if (nk && nk !== b.dataset.orename) { await api.send('/api/orgs/' + encodeURIComponent(b.dataset.orename), 'PATCH', { newKey: nk }); await loadOrgsAdmin(); await refresh(); }
+  });
+  document.querySelectorAll('[data-ousage]').forEach(b => b.onclick = async () => {
+    const u = await api.get('/api/orgs/' + encodeURIComponent(b.dataset.ousage) + '/usage');
+    modalShell(`
+      <h3>${t('org_usage')} — ${esc(u.org)}</h3>
+      <div class="row" style="margin:10px 0;gap:6px;flex-wrap:wrap">
+        <span class="chip">${t('usage_members')} <b>${u.members}</b></span>
+        <span class="chip">${t('usage_projects')} <b>${u.projects.length}</b></span>
+        <span class="chip">${t('usage_bytes')} <b>${(u.bytes/1048576).toFixed(2)}MB</b></span>
+        <span class="chip">${t('usage_shares')} <b>${u.shares}</b></span>
+      </div>
+      <div class="table-scroll"><table class="admin">
+        <tr><th>${t('col_key')}</th><th>${t('chips_wi')}</th><th>${t('chips_bugs')}</th><th>${t('chips_docs')}</th><th>${t('chips_tests')}</th><th>${t('report_runs')}</th></tr>
+        ${u.projects.map(p => { const sm = p.summary || {}; return `<tr><td>${esc(p.key)}</td><td>${sm.totalWorkItems||0}</td><td>${sm.totalBugs||0}</td><td>${sm.docs||0}</td><td>${sm.totalTestCases||0}</td><td>${sm.totalTestRuns||0}</td></tr>`; }).join('')}
+      </table></div>
+      <div class="row" style="margin-top:14px"><button class="btn" id="usage-close">${t('close')}</button></div>`);
+    $('#usage-close').onclick = closeModalX;
+  });
+  document.querySelectorAll('[data-oexport]').forEach(b => b.onclick = () => {
+    window.open('/api/orgs/' + encodeURIComponent(b.dataset.oexport) + '/export', '_blank');
+  });
+  document.querySelectorAll('[data-odel]').forEach(b => b.onclick = async () => {
+    if (confirm(fmt('confirm_org_delete', { x: b.dataset.odel }))) {
+      await api.send('/api/orgs/' + encodeURIComponent(b.dataset.odel), 'PATCH', { status: 'deleted' });
+      await loadOrgsAdmin(); await refresh();
+    }
   });
   $('#org-create').onclick = async () => {
     const key = $('#org-new-key').value.trim();

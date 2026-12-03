@@ -1,5 +1,6 @@
 import express, { Request, Response, NextFunction } from 'express';
 import { createHmac } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import type http from 'node:http';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -402,6 +403,98 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
       const user = requireLogin(req);
       if (!(await workspace.isSuper(user.id))) throw httpError(403, 'platform admin role required');
       res.json(await workspace.listPlatformAudit(Number(req.query.limit) || 200));
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  app.post('/api/orgs/:key/projects/:project/transfer', async (req, res, next) => {
+    try {
+      const user = requireLogin(req);
+      const { targetOrg } = req.body || {};
+      res.json(await workspace.transferProject(req.params.key, req.params.project, String(targetOrg || ''), user.id));
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  app.get('/api/orgs/:key/shares', async (req, res, next) => {
+    try {
+      await workspace.assertOrgAdmin(req.params.key, requireLogin(req).id);
+      res.json(await workspace.listShares(req.params.key));
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  app.post('/api/orgs/:key/projects/:project/docs/:slug/share', async (req, res, next) => {
+    try {
+      const user = requireLogin(req);
+      res.status(201).json(
+        await workspace.createShare(req.params.key, req.params.project, req.params.slug, Number(req.body?.ttlHours) || 24, user.id),
+      );
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  app.delete('/api/orgs/:key/shares/:token', async (req, res, next) => {
+    try {
+      await workspace.revokeShare(req.params.key, req.params.token, requireLogin(req).id);
+      res.json({ ok: true });
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // F14 public read-only share: no session, token-scoped, expiring, audited.
+  app.get('/api/shared/:token', async (req, res, next) => {
+    try {
+      const hit = await workspace.resolveShare(req.params.token);
+      if (!hit) throw httpError(404, 'share not found');
+      const doc = await workspace.getStore(hit.share.project, hit.org).getDoc(hit.share.slug);
+      if (!doc) throw new Error('doc not found');
+      await workspace.auditPlatform('shared.access', { org: hit.org, target: `${hit.share.project}/${hit.share.slug}` });
+      res.json({ org: hit.org, project: hit.share.project, slug: doc.slug, title: doc.meta.title, version: doc.meta.version, content: doc.content, expiresAt: hit.share.expiresAt });
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  app.get('/api/orgs/:key/usage', async (req, res, next) => {
+    try {
+      await workspace.assertOrgAdmin(req.params.key, requireLogin(req).id);
+      res.json(await workspace.orgUsage(req.params.key));
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  app.get('/api/admin/usage', async (req, res, next) => {
+    try {
+      const user = requireLogin(req);
+      if (!(await workspace.isSuper(user.id))) throw httpError(403, 'platform admin role required');
+      const out = [];
+      for (const key of await workspace.listOrgKeys()) out.push(await workspace.orgUsage(key));
+      res.json(out);
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // F16: stream a tar.gz of the whole org (super or own org admin; any status).
+  app.get('/api/orgs/:key/export', async (req, res, next) => {
+    try {
+      const user = requireLogin(req);
+      const dir = await workspace.assertOrgExport(req.params.key, user.id);
+      await workspace.auditPlatform('org.export', { actor: user.id, org: req.params.key });
+      res.setHeader('Content-Type', 'application/gzip');
+      res.setHeader('Content-Disposition', `attachment; filename="${req.params.key}-${Date.now()}.tar.gz"`);
+      const tar = spawn('tar', ['-czf', '-', '-C', dir, '.']);
+      tar.stdout.pipe(res);
+      tar.stderr.on('data', () => { /* ignore warnings */ });
+      tar.on('error', (e) => next(e));
+      tar.on('close', (code) => { if (code !== 0 && !res.headersSent) next(new Error('export failed')); else res.end(); });
     } catch (e) {
       next(e);
     }
@@ -1002,6 +1095,11 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
     } catch (e) {
       next(e);
     }
+  });
+
+  // F14 public share viewer (no auth): a standalone read-only page.
+  app.get('/shared/:token', (_req, res) => {
+    res.sendFile(path.join(publicDir, 'shared.html'));
   });
 
   // fallthrough (SPA routing)

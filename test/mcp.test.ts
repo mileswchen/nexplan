@@ -70,6 +70,7 @@ describe('MCP server tools', () => {
     expect(names).toContain('nexplan_org_member_add');
     expect(names).toContain('nexplan_org_member_remove');
     expect(names).toContain('nexplan_org_member_set_role');
+    expect(names).toContain('nexplan_project_transfer');
     expect(names).toContain('nexplan_plan_create');
     expect(names).toContain('nexplan_plan_list');
     expect(names).toContain('nexplan_plan_get');
@@ -77,7 +78,7 @@ describe('MCP server tools', () => {
     expect(names).toContain('nexplan_plan_task_add');
     expect(names).toContain('nexplan_plan_task_update');
     expect(names).toContain('nexplan_plan_task_remove');
-    expect(names.length).toBe(51);
+    expect(names.length).toBe(52);
   });
 
   it('adds a backlog item and lists it', async () => {

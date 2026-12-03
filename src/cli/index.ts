@@ -1054,6 +1054,40 @@ orgCmd
     out(`org ${key} test policy: ${JSON.stringify(policy)}\n`);
   });
 
+projectCmd
+  .command('transfer <key>')
+  .description('Move a project to another organization (platform admin; zero-loss verified).')
+  .requiredOption('--from <org>', 'Source organization key.')
+  .requiredOption('--to <org>', 'Target organization key.')
+  .action(async (key: string, opts: Record<string, string>) => {
+    const r = await (await workspace()).transferProject(opts.from, key, opts.to, process.env.NEXPLAN_AGENT || 'user');
+    if (program.opts().json) return printJson(r);
+    out(`transferred ${key}: ${r.from} → ${r.to} (members+${r.membersAdded.length}, links rewritten ${r.linksRewritten})\n`);
+  });
+
+orgCmd
+  .command('purge')
+  .description('Physically remove soft-deleted orgs older than --days (default 30); backup-first, dry-run by default.')
+  .option('--dry-run', 'Report candidates without writing.')
+  .option('--days <n>', 'Age threshold in days since deletion (default 30).')
+  .action(async (opts: Record<string, string | boolean>) => {
+    const ws = await workspace();
+    const days = Number(opts.days) || 30;
+    const candidates = [];
+    for (const key of await ws.listOrgKeys()) {
+      const meta = await ws.getOrg(key);
+      if (meta?.status === 'deleted' && Date.now() - new Date(meta.updatedAt).getTime() >= days * 86400_000) candidates.push(key);
+    }
+    if (opts.dryRun || !candidates.length) {
+      if (program.opts().json) return printJson({ dryRun: true, candidates });
+      out(candidates.length ? `would purge: ${candidates.join(', ')}\n` : 'no purge candidates\n');
+      return;
+    }
+    const res = await ws.purgeDeletedOrgs(candidates, days);
+    if (program.opts().json) return printJson(res);
+    out(`purged ${res.purged.join(', ')}; backup at ${res.backupDir}\n`);
+  });
+
 orgCmd
   .command('audit [key]')
   .description('Audit trail: org events with a key, platform events with --platform.')
