@@ -102,3 +102,56 @@ describe('MCP multi-tenant org passthrough', () => {
     expect(denied.isError).toBe(true);
   });
 });
+
+describe('MCP org management tools (P1, T-D4)', () => {
+  it('org_list scopes to membership; all:true requires platform admin', async () => {
+    const mine = await call('nexplan_org_list', { author: 'alice' });
+    expect(JSON.stringify(mine.content)).toContain('acme');
+    const allAsMember = await call('nexplan_org_list', { all: true, author: 'alice' });
+    expect(allAsMember.isError).toBe(true);
+    const allAsSuper = await call('nexplan_org_list', { all: true, author: 'admin' });
+    expect(JSON.stringify(allAsSuper.content)).toContain('globex');
+  });
+
+  it('org_create requires platform admin; creator becomes org admin', async () => {
+    const denied = await call('nexplan_org_create', { key: 'nope', author: 'alice' });
+    expect(denied.isError).toBe(true);
+    const made = await call('nexplan_org_create', { key: 'newco', name: 'New Co', author: 'admin' });
+    expect(made.isError).toBeFalsy();
+    const list = await call('nexplan_org_list', { author: 'admin' });
+    expect(JSON.stringify(list.content)).toContain('newco');
+  });
+
+  it('member add/set-role/remove enforce org admin and last-admin guard', async () => {
+    await ws.createUser({ id: 'carol', role: 'member' });
+    const denied = await call('nexplan_org_member_add', { org: 'acme', id: 'carol', author: 'alice' });
+    expect(denied.isError).toBe(true);
+    const added = await call('nexplan_org_member_add', { org: 'acme', id: 'carol', role: 'viewer', author: 'admin' });
+    expect(added.isError).toBeFalsy();
+    // viewer can read but not write
+    const read = await call('nexplan_backlog_list', { org: 'acme', author: 'carol' });
+    expect(read.isError).toBeFalsy();
+    const write = await call('nexplan_backlog_add', { items: [{ title: 'x' }], org: 'acme', author: 'carol' });
+    expect(write.isError).toBe(true);
+    const promoted = await call('nexplan_org_member_set_role', { org: 'acme', id: 'carol', role: 'member', author: 'admin' });
+    expect(promoted.isError).toBeFalsy();
+    const write2 = await call('nexplan_backlog_add', { items: [{ title: 'carol item' }], org: 'acme', author: 'carol' });
+    expect(write2.isError).toBeFalsy();
+    const removed = await call('nexplan_org_member_remove', { org: 'acme', id: 'carol', author: 'admin' });
+    expect(removed.isError).toBeFalsy();
+    const lastAdmin = await call('nexplan_org_member_remove', { org: 'acme', id: 'admin', author: 'admin' });
+    expect(lastAdmin.isError).toBe(true);
+  });
+
+  it('member_add can create an account that joins only the invited org (F12)', async () => {
+    const invited = await call('nexplan_org_member_add', {
+      org: 'acme', id: 'dave', role: 'member', createAccount: true, password: 'pw123456', author: 'admin',
+    });
+    expect(invited.isError).toBeFalsy();
+    const daveOrgs = await call('nexplan_org_list', { author: 'dave' });
+    expect(JSON.stringify(daveOrgs.content)).toContain('acme');
+    expect(JSON.stringify(daveOrgs.content)).not.toContain('"default"');
+    const noPw = await call('nexplan_org_member_add', { org: 'acme', id: 'erin', createAccount: true, author: 'admin' });
+    expect(noPw.isError).toBe(true);
+  });
+});

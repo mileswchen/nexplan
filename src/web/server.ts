@@ -107,7 +107,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
     res.setHeader('Set-Cookie', `${COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
   };
   const publicUser = (u?: User | null) =>
-    u ? { id: u.id, name: u.name, kind: u.kind, role: u.role, mustChangePassword: !!u.mustChangePassword } : null;
+    u ? { id: u.id, name: u.name, kind: u.kind, role: u.role, platform: u.platform ?? null, mustChangePassword: !!u.mustChangePassword } : null;
   const httpError = (status: number, message: string) => {
     const e = new Error(message) as Error & { status: number };
     e.status = status;
@@ -339,14 +339,21 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
   app.patch('/api/orgs/:key', async (req, res, next) => {
     try {
       const user = requireLogin(req);
-      const { name, status, newKey } = req.body || {};
+      const { name, status, newKey, settings } = req.body || {};
       let meta = await workspace.getOrg(req.params.key);
       if (!meta) throw httpError(404, `org not found: ${req.params.key}`);
       if (newKey) meta = await workspace.renameOrg(req.params.key, String(newKey), user.id);
       if (status) meta = await workspace.setOrgStatus(meta.key, status, user.id);
       if (name !== undefined) {
         if (!(await workspace.isSuper(user.id))) await workspace.assertOrgAdmin(meta.key, user.id);
-        meta = await workspace.updateOrgMeta({ ...meta, name: String(name).trim() || meta.name });
+        meta = await workspace.updateOrgMeta({ ...meta, name: String(name).trim() || meta.name }, user.id);
+      }
+      if (settings && typeof settings === 'object') {
+        await workspace.assertOrgAdmin(meta.key, user.id);
+        if (settings.testPolicy) {
+          await workspace.setTestPolicy(settings.testPolicy, { org: meta.key, actor: user.id });
+        }
+        meta = (await workspace.getOrg(meta.key)) as typeof meta;
       }
       res.json(meta);
     } catch (e) {
@@ -367,8 +374,34 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
   app.post('/api/orgs/:key/members', async (req, res, next) => {
     try {
       const user = requireLogin(req);
-      const { id, role } = req.body || {};
-      res.status(201).json(await workspace.setMember(req.params.key, String(id || ''), role || 'member', user.id));
+      const { id, role, name, createAccount, password } = req.body || {};
+      res.status(201).json(
+        await workspace.inviteMember(
+          req.params.key,
+          { id: String(id || ''), role, name, createAccount: Boolean(createAccount), password },
+          user.id,
+        ),
+      );
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  app.get('/api/orgs/:key/audit', async (req, res, next) => {
+    try {
+      const user = requireLogin(req);
+      await workspace.assertOrgAdmin(req.params.key, user.id);
+      res.json(await workspace.listOrgAudit(req.params.key, Number(req.query.limit) || 200));
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  app.get('/api/admin/audit', async (req, res, next) => {
+    try {
+      const user = requireLogin(req);
+      if (!(await workspace.isSuper(user.id))) throw httpError(403, 'platform admin role required');
+      res.json(await workspace.listPlatformAudit(Number(req.query.limit) || 200));
     } catch (e) {
       next(e);
     }
@@ -982,7 +1015,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
     if (!err.status) {
       if (/not found/.test(err.message)) status = 404;
       else if (/invalid (org|project) key/.test(err.message)) status = 400;
-      else if (/suspended|read-only|admin role|platform admin|no access|not a member|not registered|last org admin/.test(err.message)) status = 403;
+      else if (/suspended|read-only|admin role|platform admin|no access|not a member|not registered|last org admin|cannot complete/.test(err.message)) status = 403;
     }
     res.status(status).json({ error: err.message });
   });

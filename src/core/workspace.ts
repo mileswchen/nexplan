@@ -10,6 +10,7 @@ import {
   DEFAULT_TEST_POLICY,
   OrgMeta,
   OrgMember,
+  AuditEvent,
   OrgStatus,
   Project,
   ProjectSummary,
@@ -514,20 +515,21 @@ export class Workspace {
     const cfg = await this.loadConfig();
     const meta = await this.getOrg(org);
     // Same message for "missing" and "not a member": never leak tenant existence.
-    const deny = () => {
+    const deny = (reason: string) => {
+      void this.auditPlatform('org.deny', { actor: author, org, detail: reason });
       throw new Error(`org not found: ${org}`);
     };
-    if (!meta || meta.status === 'deleted') deny();
+    if (!meta || meta.status === 'deleted') deny('missing-or-deleted');
     const members = await this.getMembers(org);
     const m = author ? members[author] : undefined;
     // The migrated default org keeps the legacy open-board semantics when
     // permissions are not enforced; every other org always requires membership.
     const openDefault = !cfg.enforcePermissions && org === (cfg.defaultOrg || DEFAULT_ORG_KEY);
-    if (!m && !openDefault) deny();
+    if (!m && !openDefault) deny('not-a-member');
     const role = m?.role ?? 'member';
     if (meta!.status === 'suspended') {
       if (opts.write) throw new Error(`org ${org} is suspended (read-only for org admins)`);
-      if (role !== 'admin') deny();
+      if (role !== 'admin') deny('suspended-member-read');
     }
     if (opts.manage && role !== 'admin') throw new Error(`org admin role required for ${org}`);
   }
@@ -570,16 +572,18 @@ export class Workspace {
     await this.loadConfig();
     await this.createProject({ key: DEFAULT_PROJECT_KEY, name: 'Default', org: key });
     await this.commitMeta(`org: create ${key}`);
+    await this.auditPlatform('org.create', { actor, org: key });
     return meta;
   }
 
   /** Display-name (and settings) update; caller enforces org admin / super. */
-  async updateOrgMeta(meta: OrgMeta): Promise<OrgMeta> {
+  async updateOrgMeta(meta: OrgMeta, actor?: string): Promise<OrgMeta> {
     const existing = await this.getOrg(meta.key);
     if (!existing) throw new Error(`org not found: ${meta.key}`);
     const updated = { ...existing, ...meta, key: existing.key, updatedAt: NOW() };
     await this.writeJson(path.join(this.orgDir(existing.key), 'org.json'), updated);
     await this.commitMeta(`org: update ${existing.key}`);
+    await this.auditOrg(existing.key, 'org.update', { actor, detail: meta.name !== existing.name ? `name → ${meta.name}` : 'settings' });
     return updated;
   }
 
@@ -590,6 +594,7 @@ export class Workspace {
     const updated = { ...meta, status, updatedAt: NOW() };
     await this.writeJson(path.join(this.orgDir(key), 'org.json'), updated);
     await this.commitMeta(`org: ${key} status → ${status}`);
+    await this.auditPlatform('org.status', { actor, org: key, detail: status });
     return updated;
   }
 
@@ -612,6 +617,7 @@ export class Workspace {
     for (const ck of [...this.stores.keys()]) if (ck.startsWith(`${oldKey}/`)) this.stores.delete(ck);
     await this.loadConfig();
     await this.commitAll(`org: rename ${oldKey} → ${newKey}`);
+    await this.auditPlatform('org.rename', { actor, org: newKey, detail: oldKey });
     return updated;
   }
 
@@ -619,11 +625,38 @@ export class Workspace {
     await this.assertOrgAdmin(org, actor);
     if (!(await this.getUser(userId))) throw new Error(`user not found: ${userId} (register the account first)`);
     const members = await this.getMembers(org);
+    const existed = Boolean(members[userId]);
     const entry: OrgMember = { role, joinedAt: members[userId]?.joinedAt ?? NOW() };
     members[userId] = entry;
     await this.writeJson(path.join(this.orgDir(org), 'members.json'), members);
     await this.commitMeta(`org: ${org} member ${userId} → ${role}`);
+    await this.auditOrg(org, existed ? 'member.role' : 'member.add', { actor, target: userId, detail: role });
     return entry;
+  }
+
+  /** Invite an existing account, or (F12) create one that only joins this org. */
+  async inviteMember(
+    org: string,
+    input: { id: string; role?: UserRole; name?: string; createAccount?: boolean; password?: string },
+    actor?: string,
+  ): Promise<OrgMember> {
+    await this.assertOrgAdmin(org, actor);
+    const id = input.id.trim();
+    if (!id) throw new Error('user id required');
+    if (!(await this.getUser(id))) {
+      if (!input.createAccount) throw new Error(`user not found: ${id} (register the account first, or pass createAccount)`);
+      if (!input.password) throw new Error('password required when creating an account via invite');
+      await this.createUser({
+        id,
+        name: input.name,
+        role: 'member',
+        password: input.password,
+        skipDefaultOrg: true,
+        mustChangePassword: true,
+      });
+      await this.auditOrg(org, 'member.invite-create', { actor, target: id });
+    }
+    return this.setMember(org, id, this.validRole(input.role) ?? 'member', actor);
   }
 
   async removeMember(org: string, userId: string, actor?: string): Promise<void> {
@@ -637,6 +670,45 @@ export class Workspace {
     delete members[userId];
     await this.writeJson(path.join(this.orgDir(org), 'members.json'), members);
     await this.commitMeta(`org: ${org} member removed ${userId}`);
+    await this.auditOrg(org, 'member.remove', { actor, target: userId });
+  }
+
+  // ------------------------------------------------------------ audit (R6)
+
+  private async appendAudit(file: string, ev: AuditEvent): Promise<void> {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.appendFile(file, JSON.stringify(ev) + '\n', 'utf8');
+  }
+
+  async auditPlatform(action: string, opts: { actor?: string; org?: string; target?: string; detail?: string } = {}): Promise<void> {
+    await this.appendAudit(path.join(this.root, 'audit.jsonl'), { at: NOW(), action, ...opts });
+  }
+
+  async auditOrg(org: string, action: string, opts: { actor?: string; target?: string; detail?: string } = {}): Promise<void> {
+    await this.appendAudit(path.join(this.orgDir(org), 'audit.jsonl'), { at: NOW(), action, org, ...opts });
+  }
+
+  private async readAudit(file: string, limit: number): Promise<AuditEvent[]> {
+    let raw = '';
+    try {
+      raw = await fs.readFile(file, 'utf8');
+    } catch {
+      return [];
+    }
+    return raw
+      .split('\n')
+      .filter(Boolean)
+      .slice(-limit)
+      .map((l) => JSON.parse(l) as AuditEvent)
+      .reverse();
+  }
+
+  async listPlatformAudit(limit = 200): Promise<AuditEvent[]> {
+    return this.readAudit(path.join(this.root, 'audit.jsonl'), limit);
+  }
+
+  async listOrgAudit(org: string, limit = 200): Promise<AuditEvent[]> {
+    return this.readAudit(path.join(this.orgDir(org), 'audit.jsonl'), limit);
   }
 
   // ------------------------------------------------------------ migration (zero-loss)
@@ -775,7 +847,7 @@ export class Workspace {
     return (await this.readJson<User>(path.join(this.root, 'users', `${id}.json`))) ?? null;
   }
 
-  async createUser(input: { id: string; name?: string; kind?: UserKind; role?: UserRole; password?: string }): Promise<User> {
+  async createUser(input: { id: string; name?: string; kind?: UserKind; role?: UserRole; password?: string; skipDefaultOrg?: boolean; mustChangePassword?: boolean }): Promise<User> {
     const id = input.id.trim();
     if (!id) throw new Error('user id required');
     if (await this.getUser(id)) throw new Error(`user already exists: ${id}`);
@@ -789,10 +861,11 @@ export class Workspace {
       createdAt: NOW(),
     };
     if (input.password) user.passwordHash = hashPassword(input.password);
+    if (input.mustChangePassword) user.mustChangePassword = true;
     await this.writeUserFile(user);
     // Legacy semantics: a registered account could use the (default) board.
     // Keep that for the migrated default org; other orgs require an invite.
-    if (this.orgLayout) {
+    if (this.orgLayout && !input.skipDefaultOrg) {
       const members = await this.getMembers(this.defaultOrgKey);
       if (!members[id]) {
         members[id] = { role: user.role, joinedAt: NOW() };
@@ -1059,7 +1132,7 @@ export class Workspace {
    */
   async setTestPolicy(
     patch: TestPolicyOverride,
-    opts: { project?: string; org?: string } = {},
+    opts: { project?: string; org?: string; actor?: string } = {},
   ): Promise<TestPolicy> {
     if (opts.project) {
       const project = await this.getProject(opts.project, opts.org);
@@ -1073,6 +1146,7 @@ export class Workspace {
       });
       await this.commitMeta(`project: test policy ${opts.project}`);
     } else if (opts.org) {
+      await this.assertOrgAdmin(opts.org, opts.actor);
       const meta = await this.getOrg(opts.org);
       if (!meta) throw new Error(`org not found: ${opts.org}`);
       const merged = this.mergeTestPolicy(meta.settings?.testPolicy ?? {}, patch);
@@ -1082,6 +1156,7 @@ export class Workspace {
         updatedAt: NOW(),
       });
       await this.commitMeta(`org: test policy ${opts.org}`);
+      await this.auditOrg(opts.org, 'settings.testPolicy', { actor: opts.actor, detail: JSON.stringify(patch) });
     } else {
       const cfg = await this.loadConfig();
       cfg.testPolicy = this.mergeTestPolicy(cfg.testPolicy ?? {}, patch);

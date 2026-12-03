@@ -755,6 +755,97 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
   );
 
   server.registerTool(
+    'nexplan_org_list',
+    {
+      title: 'List organizations',
+      description: 'List organizations you belong to. Platform admins may pass all:true for the management-plane list of every org.',
+      inputSchema: z.object({
+        all: z.boolean().optional().describe('Platform admin only: list every organization.'),
+        author: z.string().optional(),
+      }),
+    },
+    async (args) => {
+      const actor = (args.author as string) || process.env.NEXPLAN_AGENT || 'agent';
+      if (args.all) {
+        if (!(await workspace.isSuper(actor))) throw new Error('platform admin role required to list all organizations');
+        return ok(await workspace.listAllOrgs());
+      }
+      return ok(await workspace.listOrgsFor(actor));
+    },
+  );
+
+  server.registerTool(
+    'nexplan_org_create',
+    {
+      title: 'Create an organization',
+      description: 'Create a new tenant (platform admin only). The creator becomes org admin of it.',
+      inputSchema: z.object({
+        key: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/).describe('Org key (directory name).'),
+        name: z.string().optional(),
+        author: z.string().optional(),
+      }),
+    },
+    async (args) => ok(await workspace.createOrg({ key: args.key, name: args.name }, (args.author as string) || process.env.NEXPLAN_AGENT || 'agent')),
+  );
+
+  server.registerTool(
+    'nexplan_org_member_add',
+    {
+      title: 'Invite a member',
+      description: 'Add an existing account to an org (org admin). With createAccount:true a new account is created that joins only this org and must change its password.',
+      inputSchema: z.object({
+        org: z.string().describe('Organization key.'),
+        id: z.string().describe('Account id to invite.'),
+        role: z.enum(['admin', 'member', 'viewer']).optional(),
+        name: z.string().optional(),
+        createAccount: z.boolean().optional(),
+        password: z.string().optional().describe('Initial password when createAccount is set.'),
+        author: z.string().optional(),
+      }),
+    },
+    async (args) =>
+      ok(
+        await workspace.inviteMember(
+          args.org,
+          { id: args.id, role: args.role, name: args.name, createAccount: args.createAccount, password: args.password },
+          (args.author as string) || process.env.NEXPLAN_AGENT || 'agent',
+        ),
+      ),
+  );
+
+  server.registerTool(
+    'nexplan_org_member_remove',
+    {
+      title: 'Remove a member',
+      description: 'Remove a member from an org (org admin). The last org admin cannot be removed.',
+      inputSchema: z.object({
+        org: z.string(),
+        id: z.string(),
+        author: z.string().optional(),
+      }),
+    },
+    async (args) => {
+      await workspace.removeMember(args.org, args.id, (args.author as string) || process.env.NEXPLAN_AGENT || 'agent');
+      return ok({ ok: true });
+    },
+  );
+
+  server.registerTool(
+    'nexplan_org_member_set_role',
+    {
+      title: 'Change a member role',
+      description: 'Set a member role within an org (org admin): admin | member | viewer.',
+      inputSchema: z.object({
+        org: z.string(),
+        id: z.string(),
+        role: z.enum(['admin', 'member', 'viewer']),
+        author: z.string().optional(),
+      }),
+    },
+    async (args) => ok(await workspace.setMember(args.org, args.id, args.role, (args.author as string) || process.env.NEXPLAN_AGENT || 'agent')),
+  );
+
+  server.registerTool(
     'nexplan_user_list',
     { title: 'List users', description: 'List registered users (humans + agents).', inputSchema: z.object({}) },
     async () => ok(await workspace.listUsers()),

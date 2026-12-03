@@ -161,3 +161,49 @@ describe('web multi-tenant: org context and isolation', () => {
     expect((await req('POST', '/api/orgs', { key: '../evil' })).status).toBe(400);
   });
 });
+
+describe('web multi-tenant P1: settings, audit, invite-create', () => {
+  it('F10 org test-policy override gates completion; project override still wins', async () => {
+    const items = (await req('GET', '/api/workitems?org=acme&project=api')).body as unknown as Json[];
+    const id = items[0].id as string;
+    // baseline: loose policy allows completion
+    expect((await req('POST', `/api/workitems/${id}/complete?org=acme&project=api`, {})).status).toBe(200);
+    // reopen by moving back to todo is not exposed; create a fresh item instead
+    const fresh = (await req('POST', '/api/workitems?org=acme&project=api', { title: 'gate me' })).body as unknown as Json[];
+    const fid = fresh[0].id as string;
+    // the gate applies to linked cases: attach one that has not run
+    expect((await req('POST', '/api/testcases?org=acme&project=api', { title: 'gate case', workItem: fid, status: 'active' })).status).toBe(201);
+    expect((await req('PATCH', '/api/orgs/acme', { settings: { testPolicy: { requirePassingOnComplete: true, allowForce: false } } })).status).toBe(200);
+    expect((await req('POST', `/api/workitems/${fid}/complete?org=acme&project=api`, {})).status).toBe(403);
+    expect((await req('POST', `/api/workitems/${fid}/complete?org=acme&project=api`, { force: true })).status).toBe(403);
+    // member cannot change org settings
+    expect((await req('PATCH', '/api/orgs/acme', { settings: { testPolicy: { requirePassingOnComplete: false } } }, 'alice')).status).toBe(403);
+    // relax again and complete
+    expect((await req('PATCH', '/api/orgs/acme', { settings: { testPolicy: { requirePassingOnComplete: false, allowForce: true } } })).status).toBe(200);
+    expect((await req('POST', `/api/workitems/${fid}/complete?org=acme&project=api`, {})).status).toBe(200);
+  });
+
+  it('R6 audit: org events for org admin, platform events for super, denies recorded', async () => {
+    expect((await req('GET', '/api/orgs/acme/audit', undefined, 'alice')).status).toBe(403);
+    const orgAudit = (await req('GET', '/api/orgs/acme/audit')).body as unknown as Json[];
+    expect(orgAudit.some((e) => e.action === 'member.add')).toBe(true);
+    expect(orgAudit.some((e) => e.action === 'settings.testPolicy')).toBe(true);
+    expect((await req('GET', '/api/admin/audit', undefined, 'alice')).status).toBe(403);
+    const plat = (await req('GET', '/api/admin/audit')).body as unknown as Json[];
+    expect(plat.some((e) => e.action === 'org.create')).toBe(true);
+    expect(plat.some((e) => e.action === 'org.deny')).toBe(true);
+  });
+
+  it('F12 invite-create: new account joins only the invited org', async () => {
+    expect((await req('POST', '/api/orgs/acme/members', { id: 'carol', role: 'member', createAccount: true, password: 'pw123456' })).status).toBe(201);
+    const sess = await login('carol', 'pw123456');
+    expect((sess.orgs as Json[]).map((o) => o.key)).toEqual(['acme']);
+    expect(sess.org).toBe('acme');
+    expect((await req('GET', '/api/workspace', undefined, 'carol')).body.currentOrg).toBe('acme');
+    // Membership is acme-only. (The default org stays legacy-open while
+    // enforcePermissions is off, so reads there are not a membership leak.)
+    expect(((await req('GET', '/api/orgs', undefined, 'carol')).body as unknown as Json[]).map((o) => o.key)).toEqual(['acme']);
+    // must change password on first login
+    expect((sess.user as Json).mustChangePassword).toBe(true);
+  });
+});

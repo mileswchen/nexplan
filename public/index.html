@@ -416,6 +416,14 @@
 
   <!-- ADMIN -->
   <section id="view-admin" class="hidden">
+    <div class="row" id="admin-subtabs" style="margin-bottom:12px;gap:6px">
+      <button class="btn sm" data-asub="overview" data-i18n="asub_overview">Overview</button>
+      <button class="btn sm" data-asub="members" data-i18n="asub_members">Members</button>
+      <button class="btn sm" data-asub="settings" data-i18n="asub_settings">Org settings</button>
+      <button class="btn sm" data-asub="audit" data-i18n="asub_audit">Audit</button>
+      <button class="btn sm" data-asub="orgs" data-i18n="asub_orgs">Organizations</button>
+    </div>
+    <div id="asub-overview">
     <div class="panel" style="margin-bottom:16px">
       <div class="row" style="justify-content:space-between">
         <h2 style="margin:0" data-i18n="project_stats">Project statistics</h2>
@@ -435,12 +443,63 @@
         </div>
         <div class="table-scroll" style="margin-top:10px"><table class="admin" id="project-table"></table></div>
       </div>
-      <div class="panel">
+      <div class="panel" id="users-panel">
         <div class="row" style="justify-content:space-between">
           <h2 style="margin:0" data-i18n="users">Users</h2>
           <button class="btn primary sm" id="new-user" data-i18n="new_user">+ Add user</button>
         </div>
         <div class="table-scroll" style="margin-top:10px"><table class="admin" id="user-table"></table></div>
+      </div>
+    </div>
+    </div>
+    <div id="asub-members" class="hidden">
+      <div class="panel">
+        <div class="row" style="justify-content:space-between">
+          <h2 style="margin:0"><span data-i18n="asub_members">Members</span> <span class="muted" id="members-org"></span></h2>
+        </div>
+        <div class="row" style="margin-top:10px;gap:6px;flex-wrap:wrap">
+          <input type="text" id="inv-id" class="cell" style="width:150px" data-i18n-ph="inv_id_ph" placeholder="account id" />
+          <select id="inv-role" class="cell" style="width:110px"><option>member</option><option>viewer</option><option>admin</option></select>
+          <label class="row" style="gap:4px;font-size:12px"><input type="checkbox" id="inv-create" /><span data-i18n="inv_create">create account</span></label>
+          <input type="password" id="inv-pw" class="cell" style="width:150px" data-i18n-ph="inv_pw_ph" placeholder="initial password" />
+          <button class="btn primary sm" id="inv-add" data-i18n="inv_add">Invite</button>
+        </div>
+        <div class="table-scroll" style="margin-top:10px"><table class="admin" id="member-table"></table></div>
+      </div>
+    </div>
+    <div id="asub-settings" class="hidden">
+      <div class="panel">
+        <h2 style="margin:0"><span data-i18n="asub_settings">Org settings</span> <span class="muted" id="settings-org"></span></h2>
+        <div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap">
+          <label class="row" style="gap:6px;font-size:13px"><span data-i18n="set_require_passing">Require passing tests on complete</span>
+            <select id="set-passing" class="cell" style="width:110px"><option value="">inherit</option><option value="true">true</option><option value="false">false</option></select></label>
+          <label class="row" style="gap:6px;font-size:13px"><span data-i18n="set_allow_force">Allow force complete</span>
+            <select id="set-force" class="cell" style="width:110px"><option value="">inherit</option><option value="true">true</option><option value="false">false</option></select></label>
+          <button class="btn primary sm" id="set-save" data-i18n="save">Save</button>
+        </div>
+        <div class="muted" style="margin-top:8px;font-size:12px" data-i18n="set_hint">Overrides apply to every project in this organization; project-level overrides still win.</div>
+      </div>
+    </div>
+    <div id="asub-audit" class="hidden">
+      <div class="panel">
+        <div class="row" style="justify-content:space-between">
+          <h2 style="margin:0" data-i18n="asub_audit">Audit</h2>
+          <button class="btn sm" id="audit-scope" data-i18n="audit_platform">Platform events</button>
+        </div>
+        <div class="table-scroll" style="margin-top:10px"><table class="admin" id="audit-table"></table></div>
+      </div>
+    </div>
+    <div id="asub-orgs" class="hidden">
+      <div class="panel">
+        <div class="row" style="justify-content:space-between">
+          <h2 style="margin:0" data-i18n="asub_orgs">Organizations</h2>
+        </div>
+        <div class="row" style="margin-top:10px;gap:6px">
+          <input type="text" id="org-new-key" class="cell" style="width:150px" placeholder="key" spellcheck="false" />
+          <input type="text" id="org-new-name" class="cell" style="width:180px" data-i18n-ph="org_name_ph" placeholder="display name" />
+          <button class="btn primary sm" id="org-create" data-i18n="org_create">Create org</button>
+        </div>
+        <div class="table-scroll" style="margin-top:10px"><table class="admin" id="org-table"></table></div>
       </div>
     </div>
   </section>
@@ -506,6 +565,13 @@ const I18N = {
     form_new_item: 'New work item', form_title: 'Title', form_type: 'Type', form_priority: 'Priority',
     form_tags: 'Tags (comma-separated)', form_desc: 'Description', form_doc_link: 'Design document link (URL)', create: 'Create', open_doc: 'Open doc', doc_not_found: 'Document not found / cannot open',
     doc_product: 'Product design doc', doc_system: 'System design doc', doc_section: 'Documents', org_label: 'Org',
+    asub_overview: 'Overview', asub_members: 'Members', asub_settings: 'Org settings', asub_audit: 'Audit', asub_orgs: 'Organizations',
+    col_role: 'Role', col_joined: 'Joined', col_time: 'Time', col_action: 'Action', col_actor: 'Actor', col_org: 'Org', col_target: 'Target', col_detail: 'Detail', col_status: 'Status', col_default_proj: 'Default project',
+    inv_id_ph: 'account id', inv_pw_ph: 'initial password', inv_create: 'create account', inv_add: 'Invite',
+    set_require_passing: 'Require passing tests on complete', set_allow_force: 'Allow force complete', set_hint: 'Overrides apply to every project in this organization; project-level overrides still win.',
+    audit_platform: 'Platform events', audit_org: 'Org events', audit_empty: 'No audit events yet',
+    org_create: 'Create org', org_name_ph: 'display name', org_suspend: 'Suspend', org_resume: 'Resume', org_rename: 'Rename', org_rename_prompt: 'New org key:', confirm_org_suspend: 'Suspend org {x}? Members lose read/write until resumed.',
+    login_pick_org: 'Choose your organization', saved: 'Saved',
     doc_links: 'Other document links (on demand)', doc_links_empty: 'No extra links yet',
     doc_label_ph: 'Label (e.g. product design)', doc_url_ph: 'URL or doc slug…', doc_link_add: 'Add link', doc_link_del: 'Remove link',
     doc_link_need: 'Both a label and a URL are required',
@@ -610,6 +676,13 @@ const I18N = {
     form_new_item: '新建待办', form_title: '标题', form_type: '类型', form_priority: '优先级',
     form_tags: '标签（逗号分隔）', form_desc: '描述', form_doc_link: '设计文档链接', create: '创建', open_doc: '打开文档', doc_not_found: '未找到文档，无法打开',
     doc_product: '产品设计文档', doc_system: '系统设计文档', doc_section: '文档', org_label: '组织',
+    asub_overview: '总览', asub_members: '成员', asub_settings: '组织设置', asub_audit: '审计', asub_orgs: '组织管理',
+    col_role: '角色', col_joined: '加入时间', col_time: '时间', col_action: '动作', col_actor: '操作者', col_org: '组织', col_target: '对象', col_detail: '详情', col_status: '状态', col_default_proj: '默认项目',
+    inv_id_ph: '账号 id', inv_pw_ph: '初始密码', inv_create: '顺便建号', inv_add: '邀请',
+    set_require_passing: '完成待办须测试通过', set_allow_force: '允许强制完成', set_hint: '覆盖作用于本组织全部项目；项目级覆盖仍优先。',
+    audit_platform: '平台事件', audit_org: '组织事件', audit_empty: '暂无审计事件',
+    org_create: '创建组织', org_name_ph: '显示名称', org_suspend: '停用', org_resume: '恢复', org_rename: '改名', org_rename_prompt: '新组织 key：', confirm_org_suspend: '停用组织 {x} ？恢复前成员无法读写。',
+    login_pick_org: '选择进入的组织', saved: '已保存',
     doc_links: '其他文档链接（按需添加）', doc_links_empty: '暂无附加链接',
     doc_label_ph: '名称（如 产品设计文档）', doc_url_ph: 'URL 或文档 slug…', doc_link_add: '添加链接', doc_link_del: '删除链接',
     doc_link_need: '名称与链接都需填写',
@@ -1830,6 +1903,144 @@ async function loadAdmin() {
   document.querySelectorAll('[data-del-user]').forEach(b => b.onclick = async () => {
     if (confirm(fmt('confirm_del_user', { x: b.dataset.delUser }))) { await api.send('/api/users/' + encodeURIComponent(b.dataset.delUser), 'DELETE'); await loadAdmin(); }
   });
+  await renderAdminSub(w);
+}
+
+// ---------------- admin sub-pages (P1: org management plane) ----------------
+let adminSub = 'overview';
+let auditPlatformMode = false;
+const isSuper = () => currentUser?.platform === 'super';
+const myOrgRole = (w) => ((w.orgs || []).find(o => o.key === org) || {}).role || null;
+
+async function renderAdminSub(w) {
+  const role = myOrgRole(w);
+  const sup = isSuper();
+  const vis = { overview: true, members: role === 'admin', settings: role === 'admin', audit: role === 'admin' || sup, orgs: sup };
+  if (!vis[adminSub]) adminSub = 'overview';
+  document.querySelectorAll('#admin-subtabs [data-asub]').forEach(b => {
+    const k = b.dataset.asub;
+    b.style.display = vis[k] ? '' : 'none';
+    b.classList.toggle('primary', k === adminSub);
+    b.onclick = async () => { adminSub = k; await loadAdmin(); };
+  });
+  for (const k of Object.keys(vis)) $('#asub-' + k).classList.toggle('hidden', k !== adminSub);
+  $('#users-panel').style.display = sup ? '' : 'none';
+  if (adminSub === 'members') await loadMembers();
+  else if (adminSub === 'settings') await loadOrgSettings(w);
+  else if (adminSub === 'audit') await loadAudit();
+  else if (adminSub === 'orgs') await loadOrgsAdmin();
+}
+
+async function loadMembers() {
+  $('#members-org').textContent = org;
+  const ms = await api.get('/api/orgs/' + encodeURIComponent(org) + '/members');
+  $('#member-table').innerHTML =
+    `<tr><th style="width:26%">ID</th><th style="width:22%">${t('col_role')}</th><th style="width:30%">${t('col_joined')}</th><th style="width:110px"></th></tr>` +
+    ms.map(m => `<tr>
+      <td>${esc(m.id)}</td>
+      <td><select class="cell mrole" data-mid="${esc(m.id)}">${['admin','member','viewer'].map(r => `<option ${r===m.role?'selected':''}>${r}</option>`).join('')}</select></td>
+      <td class="muted">${esc(dt(m.joinedAt))}</td>
+      <td><button class="btn sm danger" data-mrem="${esc(m.id)}">${t('col_del')}</button></td></tr>`).join('');
+  document.querySelectorAll('.mrole').forEach(sel => sel.onchange = async () => {
+    await api.send('/api/orgs/' + encodeURIComponent(org) + '/members/' + encodeURIComponent(sel.dataset.mid), 'PATCH', { role: sel.value });
+    await loadMembers();
+  });
+  document.querySelectorAll('[data-mrem]').forEach(b => b.onclick = async () => {
+    if (confirm(fmt('confirm_del_user', { x: b.dataset.mrem }))) {
+      await api.send('/api/orgs/' + encodeURIComponent(org) + '/members/' + encodeURIComponent(b.dataset.mrem), 'DELETE');
+      await loadMembers();
+    }
+  });
+  $('#inv-add').onclick = async () => {
+    const id = $('#inv-id').value.trim();
+    if (!id) return notifyError(t('inv_id_ph'));
+    const create = $('#inv-create').checked;
+    const pw = $('#inv-pw').value;
+    if (create && !pw) return notifyError(t('inv_pw_ph'));
+    await api.send('/api/orgs/' + encodeURIComponent(org) + '/members', 'POST', {
+      id, role: $('#inv-role').value, createAccount: create, password: create ? pw : undefined,
+    });
+    $('#inv-id').value = ''; $('#inv-pw').value = ''; $('#inv-create').checked = false;
+    await loadMembers();
+  };
+}
+
+async function loadOrgSettings(w) {
+  $('#settings-org').textContent = org;
+  const meta = (w.orgs || []).find(o => o.key === org) || {};
+  const pol = (meta.settings || {}).testPolicy || {};
+  $('#set-passing').value = pol.requirePassingOnComplete === undefined ? '' : String(pol.requirePassingOnComplete);
+  $('#set-force').value = pol.allowForce === undefined ? '' : String(pol.allowForce);
+  $('#set-save').onclick = async () => {
+    const patch = {};
+    if ($('#set-passing').value !== '') patch.requirePassingOnComplete = $('#set-passing').value === 'true';
+    if ($('#set-force').value !== '') patch.allowForce = $('#set-force').value === 'true';
+    await api.send('/api/orgs/' + encodeURIComponent(org), 'PATCH', { settings: { testPolicy: patch } });
+    notify(t('saved'));
+    await refresh();
+  };
+}
+
+async function loadAudit() {
+  const sup = isSuper();
+  const btn = $('#audit-scope');
+  btn.style.display = sup ? '' : 'none';
+  btn.textContent = auditPlatformMode ? t('audit_org') : t('audit_platform');
+  btn.onclick = async () => { auditPlatformMode = !auditPlatformMode; await loadAudit(); };
+  const url = auditPlatformMode && sup ? '/api/admin/audit' : '/api/orgs/' + encodeURIComponent(org) + '/audit';
+  const ev = await api.get(url);
+  $('#audit-table').innerHTML =
+    `<tr><th style="width:19%">${t('col_time')}</th><th style="width:17%">${t('col_action')}</th><th style="width:14%">${t('col_actor')}</th><th style="width:12%">${t('col_org')}</th><th style="width:14%">${t('col_target')}</th><th>${t('col_detail')}</th></tr>` +
+    (ev.length ? ev.map(e => `<tr><td class="muted">${esc(dt(e.at))}</td><td>${esc(e.action)}</td><td>${esc(e.actor || '-')}</td><td>${esc(e.org || '-')}</td><td>${esc(e.target || '-')}</td><td class="muted">${esc(e.detail || '')}</td></tr>`).join('')
+      : `<tr><td colspan="6" class="empty">${t('audit_empty')}</td></tr>`);
+}
+
+async function loadOrgsAdmin() {
+  const orgs = await api.get('/api/admin/orgs');
+  $('#org-table').innerHTML =
+    `<tr><th style="width:18%">${t('col_key')}</th><th style="width:24%">${t('col_name')}</th><th style="width:14%">${t('col_status')}</th><th style="width:16%">${t('col_default_proj')}</th><th style="width:230px"></th></tr>` +
+    orgs.map(o => `<tr>
+      <td>${esc(o.key)}</td><td>${esc(o.name)}</td>
+      <td><span class="badge ${o.status==='active'?'sev-minor':'sev-critical'}">${esc(o.status)}</span></td>
+      <td class="muted">${esc(o.defaultProject || '-')}</td>
+      <td class="actions">
+        ${o.status==='active'
+          ? `<button class="btn sm" data-osusp="${esc(o.key)}">${t('org_suspend')}</button>`
+          : `<button class="btn sm primary" data-oresume="${esc(o.key)}">${t('org_resume')}</button>`}
+        <button class="btn sm" data-orename="${esc(o.key)}">${t('org_rename')}</button>
+      </td></tr>`).join('');
+  document.querySelectorAll('[data-osusp]').forEach(b => b.onclick = async () => {
+    if (confirm(fmt('confirm_org_suspend', { x: b.dataset.osusp }))) { await api.send('/api/orgs/' + encodeURIComponent(b.dataset.osusp), 'PATCH', { status: 'suspended' }); await loadOrgsAdmin(); await refresh(); }
+  });
+  document.querySelectorAll('[data-oresume]').forEach(b => b.onclick = async () => {
+    await api.send('/api/orgs/' + encodeURIComponent(b.dataset.oresume), 'PATCH', { status: 'active' }); await loadOrgsAdmin(); await refresh();
+  });
+  document.querySelectorAll('[data-orename]').forEach(b => b.onclick = async () => {
+    const nk = prompt(t('org_rename_prompt'), b.dataset.orename);
+    if (nk && nk !== b.dataset.orename) { await api.send('/api/orgs/' + encodeURIComponent(b.dataset.orename), 'PATCH', { newKey: nk }); await loadOrgsAdmin(); await refresh(); }
+  });
+  $('#org-create').onclick = async () => {
+    const key = $('#org-new-key').value.trim();
+    if (!key) return notifyError(t('col_key'));
+    await api.send('/api/orgs', 'POST', { key, name: $('#org-new-name').value.trim() || key });
+    $('#org-new-key').value = ''; $('#org-new-name').value = '';
+    await loadOrgsAdmin(); await refresh();
+  };
+}
+
+// F11: multi-membership accounts pick their org at login (session remembers it).
+function orgPickerForm(orgs, current) {
+  modalShell(`
+    <h3>${t('login_pick_org')}</h3>
+    <div class="stack" style="margin-top:10px">
+      ${orgs.map(o => `<button class="btn ${o.key===current?'primary':''}" data-pick-org="${esc(o.key)}" style="justify-content:flex-start">${esc(o.name)} <span class="muted">(${esc(o.key)})</span></button>`).join('')}
+    </div>`);
+  document.querySelectorAll('[data-pick-org]').forEach(b => b.onclick = async () => {
+    await api.send('/api/session/org', 'POST', { org: b.dataset.pickOrg });
+    org = b.dataset.pickOrg;
+    closeModalX();
+    await refresh();
+  });
 }
 
 // ---------------- tests ----------------
@@ -2323,6 +2534,7 @@ function loginForm() {
       closeModalX();
       renderAuth();
       if (r.user && r.user.mustChangePassword) changePasswordForm();
+      else if ((r.orgs || []).length > 1) orgPickerForm(r.orgs, r.org);
       else refresh();
     } catch (e) { /* error toasted by api.send */ }
   };

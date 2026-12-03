@@ -974,6 +974,105 @@ orgCmd
     out(`created org ${meta.key} — ${meta.name}\n`);
   });
 
+const orgMemberCmd = orgCmd.command('member').description('Organization membership management (org admin).');
+
+orgMemberCmd
+  .command('add <org> <id>')
+  .description('Invite an existing account; --create-account registers a new one that joins only this org.')
+  .option('--role <role>', 'admin | member | viewer (default member).')
+  .option('--name <name>', 'Display name when creating an account.')
+  .option('--create-account', 'Create the account if missing (requires --password).')
+  .option('--password <pw>', 'Initial password for a created account (must change on first login).')
+  .action(async (org: string, id: string, opts: Record<string, string | boolean>) => {
+    const ws = await workspace();
+    const m = await ws.inviteMember(org, {
+      id,
+      role: opts.role as 'admin' | 'member' | 'viewer' | undefined,
+      name: opts.name as string | undefined,
+      createAccount: Boolean(opts.createAccount),
+      password: opts.password as string | undefined,
+    }, process.env.NEXPLAN_AGENT || 'user');
+    if (program.opts().json) return printJson(m);
+    out(`${org}: ${id} → ${m.role}\n`);
+  });
+
+orgMemberCmd
+  .command('remove <org> <id>')
+  .description('Remove a member (the last org admin cannot be removed).')
+  .action(async (org: string, id: string) => {
+    const ws = await workspace();
+    await ws.removeMember(org, id, process.env.NEXPLAN_AGENT || 'user');
+    out(`${org}: removed ${id}\n`);
+  });
+
+orgMemberCmd
+  .command('set-role <org> <id> <role>')
+  .description('Change a member role: admin | member | viewer.')
+  .action(async (org: string, id: string, role: string) => {
+    const ws = await workspace();
+    const m = await ws.setMember(org, id, role as 'admin' | 'member' | 'viewer', process.env.NEXPLAN_AGENT || 'user');
+    if (program.opts().json) return printJson(m);
+    out(`${org}: ${id} → ${m.role}\n`);
+  });
+
+orgCmd
+  .command('suspend <key>')
+  .description('Suspend an org (platform admin): writes 403, member reads 404, org admin keeps read.')
+  .action(async (key: string) => {
+    const meta = await (await workspace()).setOrgStatus(key, 'suspended', process.env.NEXPLAN_AGENT || 'user');
+    out(`org ${meta.key} suspended\n`);
+  });
+
+orgCmd
+  .command('resume <key>')
+  .description('Reactivate a suspended org (platform admin).')
+  .action(async (key: string) => {
+    const meta = await (await workspace()).setOrgStatus(key, 'active', process.env.NEXPLAN_AGENT || 'user');
+    out(`org ${meta.key} active\n`);
+  });
+
+orgCmd
+  .command('rename <key> <newKey>')
+  .description('Rename an org key (platform admin); data directory moves with it.')
+  .action(async (key: string, newKey: string) => {
+    const meta = await (await workspace()).renameOrg(key, newKey, process.env.NEXPLAN_AGENT || 'user');
+    out(`org renamed → ${meta.key}\n`);
+  });
+
+orgCmd
+  .command('settings <key>')
+  .description('Org-level test policy override (org admin).')
+  .option('--require-passing <bool>', 'requirePassingOnComplete true|false.')
+  .option('--allow-force <bool>', 'allowForce true|false.')
+  .action(async (key: string, opts: Record<string, string>) => {
+    const ws = await workspace();
+    const patch: Record<string, boolean> = {};
+    if (opts.requirePassing !== undefined) patch.requirePassingOnComplete = opts.requirePassing === 'true';
+    if (opts.allowForce !== undefined) patch.allowForce = opts.allowForce === 'true';
+    const policy = await ws.setTestPolicy(patch, { org: key, actor: process.env.NEXPLAN_AGENT || 'user' });
+    if (program.opts().json) return printJson(policy);
+    out(`org ${key} test policy: ${JSON.stringify(policy)}\n`);
+  });
+
+orgCmd
+  .command('audit [key]')
+  .description('Audit trail: org events with a key, platform events with --platform.')
+  .option('--platform', 'Platform admin: platform-level audit (org lifecycle, cross-org denies).')
+  .option('--limit <n>', 'Max entries (default 200).')
+  .action(async (key: string | undefined, opts: Record<string, string | boolean>) => {
+    const ws = await workspace();
+    const actor = process.env.NEXPLAN_AGENT || 'user';
+    const limit = Number(opts.limit) || 200;
+    if (opts.platform) {
+      if (!(await ws.isSuper(actor))) throw new Error('platform admin role required');
+    } else {
+      await ws.assertOrgAdmin(key || orgKey() || 'default', actor);
+    }
+    const events = opts.platform ? await ws.listPlatformAudit(limit) : await ws.listOrgAudit(key || orgKey() || 'default', limit);
+    if (program.opts().json) return printJson(events);
+    for (const e of events) out(`${e.at}\t${e.action}\t${e.actor || '-'}\t${e.org || '-'}\t${e.target || '-'}\t${e.detail || ''}\n`);
+  });
+
 program
   .command('migrate')
   .description('Upgrade legacy single-board data into the multi-org layout (zero-loss, idempotent).')

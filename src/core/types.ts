@@ -316,6 +316,16 @@ export interface User {
 export type OrgStatus = 'active' | 'suspended' | 'deleted';
 
 /** Organization metadata: `orgs/<key>/org.json`. */
+/** Append-only audit record (R6): platform events at root, member/settings per org. */
+export interface AuditEvent {
+  at: string;
+  action: string;
+  actor?: string;
+  org?: string;
+  target?: string;
+  detail?: string;
+}
+
 export interface OrgMeta {
   key: string;
   name: string;
