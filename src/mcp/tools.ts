@@ -88,12 +88,18 @@ function requestedProject(args: Record<string, unknown>): string | undefined {
   return (args.project as string | undefined) || process.env.NEXPLAN_PROJECT;
 }
 
+function requestedOrg(args: Record<string, unknown>): string | undefined {
+  const v = (args.org as string) || process.env.NEXPLAN_ORG;
+  return v ? String(v) : undefined;
+}
+
 async function projectStore(workspace: Workspace, args: Record<string, unknown>, opts: { write?: boolean } = {}) {
-  const project = await workspace.resolveProject(requestedProject(args));
-  const store = workspace.getStore(project);
+  const org = requestedOrg(args);
+  const project = await workspace.resolveProject(requestedProject(args), org);
+  const store = workspace.getStore(project, org);
   const actor = (args.author as string) || process.env.NEXPLAN_AGENT || 'agent';
-  await workspace.assertProjectAccess(project, actor, { write: opts.write });
-  return { store, project, actor };
+  await workspace.assertProjectAccess(project, actor, { write: opts.write, org });
+  return { store, project, actor, org };
 }
 
 export function registerNexplanTools(server: McpServer, workspace: Workspace): void {
@@ -101,6 +107,10 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
     .string()
     .optional()
     .describe('Project key. Defaults to $NEXPLAN_PROJECT, then the workspace default project.');
+  const orgOpt = z
+    .string()
+    .optional()
+    .describe('Organization (tenant) key. Defaults to $NEXPLAN_ORG, then the workspace default org.');
 
   // ---------------------------------------------------------------- backlog
 
@@ -139,6 +149,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         items: z.array(addItemSchema).min(1),
         author: z.string().optional().describe('Attribution (agent or user name).'),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -177,6 +188,8 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         tree: z.boolean().optional().describe('Return the attached tree instead of a flat list.'),
         limit: z.number().int().positive().optional(),
         project: projectOpt,
+        org: orgOpt,
+        author: z.string().optional().describe('Acting user id (defaults to $NEXPLAN_AGENT).'),
       }),
     },
     async (args) => {
@@ -211,6 +224,8 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         parent: z.string().optional().describe('Only the subtasks of this item; "top" for top-level items.'),
         depth: z.number().int().positive().optional().describe('Only items at this absolute depth (1..3).'),
         project: projectOpt,
+        org: orgOpt,
+        author: z.string().optional().describe('Acting user id (defaults to $NEXPLAN_AGENT).'),
       }),
     },
     async (args) => {
@@ -243,6 +258,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         parent: z.string().nullish().describe('New parent id; null/omitted promotes the item to the top level.'),
         author: z.string().optional(),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -279,6 +295,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         status: itemStatuses.optional(),
         author: z.string().optional(),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -309,6 +326,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
           .describe('Reserved-key entries (product/system) update the default slots in place; custom {label,url} entries replace the extras list; [] clears extras; a reserved-only patch leaves extras untouched.'),
         author: z.string().optional(),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -332,6 +350,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         force: z.boolean().optional().describe('Complete even when linked test cases are failing or not run.'),
         author: z.string().optional(),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -369,6 +388,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
           .min(1),
         author: z.string().optional(),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -387,6 +407,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         body: z.string().min(1),
         author: z.string().optional(),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -407,6 +428,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         id: z.string().describe('Work item id, e.g. WI-3.'),
         author: z.string().optional().describe('Deleting actor (your agent/user name).'),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -451,6 +473,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         slug: z.string().optional(),
         author: z.string().optional(),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -473,6 +496,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         tags: z.array(z.string()).optional(),
         author: z.string().optional(),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -512,6 +536,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         body: z.string().min(1),
         author: z.string().optional(),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -537,6 +562,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         assignee: z.string().nullish(),
         author: z.string().optional(),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -580,7 +606,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
   server.registerTool(
     'nexplan_status',
     { title: 'Project status', description: 'Summary counts by status and recent activity for a project.', inputSchema: z.object({ project: projectOpt }) },
-    async (args) => ok(await workspace.summary(requestedProject(args))),
+    async (args) => ok(await workspace.summary(requestedProject(args), requestedOrg(args))),
   );
 
   server.registerTool(
@@ -656,8 +682,8 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
 
   server.registerTool(
     'nexplan_project_list',
-    { title: 'List projects', description: 'List projects in the workspace.', inputSchema: z.object({}) },
-    async () => ok(await workspace.listProjects()),
+    { title: 'List projects', description: 'List projects in the current organization.', inputSchema: z.object({ org: orgOpt }) },
+    async (args) => ok(await workspace.listProjects(requestedOrg(args))),
   );
 
   server.registerTool(
@@ -671,11 +697,13 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         description: z.string().optional(),
         members: z.array(z.string()).optional().describe('User ids with access to this project.'),
         author: z.string().optional(),
+        org: orgOpt,
       }),
     },
     async (args) => {
-      await workspace.assertAdmin(args.author ?? 'agent');
-      return ok(await workspace.createProject({ key: args.key, name: args.name, description: args.description, members: args.members }));
+      const org = requestedOrg(args);
+      await workspace.assertAdmin(args.author ?? 'agent', org);
+      return ok(await workspace.createProject({ key: args.key, name: args.name, description: args.description, members: args.members, org }));
     },
   );
 
@@ -698,27 +726,30 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         description: z.string().optional(),
         members: z.array(z.string()).optional().describe('Replaces the member roster when given.'),
         author: z.string().optional(),
+        org: orgOpt,
       }),
     },
     async (args) => {
-      await workspace.assertAdmin(args.author ?? 'agent');
+      const org = requestedOrg(args);
+      await workspace.assertAdmin(args.author ?? 'agent', org);
       return ok(
         await workspace.updateProjectFull(args.key, {
           newKey: args.newKey,
           name: args.name,
           description: args.description,
           members: args.members,
-        }),
+        }, org),
       );
     },
   );
 
   server.registerTool(
     'nexplan_project_set_default',
-    { title: 'Set the default project', description: 'Set the workspace default project used when a call omits `project`.', inputSchema: z.object({ key: z.string(), author: z.string().optional() }) },
+    { title: 'Set the default project', description: 'Set the org default project used when a call omits `project`.', inputSchema: z.object({ key: z.string(), author: z.string().optional(), org: orgOpt }) },
     async (args) => {
-      await workspace.assertAdmin(args.author ?? 'agent');
-      await workspace.setDefaultProject(args.key);
+      const org = requestedOrg(args);
+      await workspace.assertAdmin(args.author ?? 'agent', org);
+      await workspace.setDefaultProject(args.key, org);
       return ok({ ok: true, defaultProject: args.key });
     },
   );
@@ -782,6 +813,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         items: z.array(testCaseBody).min(1),
         author: z.string().optional().describe('Attribution (agent or user name).'),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -809,6 +841,8 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         query: z.string().optional(),
         limit: z.number().int().positive().optional(),
         project: projectOpt,
+        org: orgOpt,
+        author: z.string().optional().describe('Acting user id (defaults to $NEXPLAN_AGENT).'),
       }),
     },
     async (args) => {
@@ -826,6 +860,8 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         id: z.string().describe('Test case id, e.g. TC-3.'),
         history: z.number().int().positive().optional().describe('How many recent runs to include. Default 10.'),
         project: projectOpt,
+        org: orgOpt,
+        author: z.string().optional().describe('Acting user id (defaults to $NEXPLAN_AGENT).'),
       }),
     },
     async (args) => {
@@ -858,6 +894,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         testFile: z.string().nullish(),
         author: z.string().optional(),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -879,6 +916,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         force: z.boolean().optional(),
         author: z.string().optional(),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -919,6 +957,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         autoCreateCase: z.boolean().optional().describe('Default true.'),
         author: z.string().optional(),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -963,6 +1002,8 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         hotOnly: z.boolean().optional().describe('Default false; true = ignore archived runs.'),
         limit: z.number().int().positive().optional(),
         project: projectOpt,
+        org: orgOpt,
+        author: z.string().optional().describe('Acting user id (defaults to $NEXPLAN_AGENT).'),
       }),
     },
     async (args) => {
@@ -993,6 +1034,8 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         to: z.string().optional(),
         hotOnly: z.boolean().optional().describe('Default false; true = ignore archived runs.'),
         project: projectOpt,
+        org: orgOpt,
+        author: z.string().optional().describe('Acting user id (defaults to $NEXPLAN_AGENT).'),
       }),
     },
     async (args) => {
@@ -1053,6 +1096,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         status: planStatuses.optional().describe('Default: draft.'),
         author: z.string().optional().describe('Attribution (agent or user name).'),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -1105,6 +1149,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         status: planStatuses.optional().describe("draft | active | done | archived (archived replaces deletion)."),
         author: z.string().optional(),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -1128,6 +1173,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         ...planTaskBody,
         author: z.string().optional(),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -1161,6 +1207,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         note: z.string().optional(),
         author: z.string().optional(),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {
@@ -1183,6 +1230,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         task: z.string().min(1).describe('Task id (T-N).'),
         author: z.string().optional(),
         project: projectOpt,
+        org: orgOpt,
       }),
     },
     async (args) => {

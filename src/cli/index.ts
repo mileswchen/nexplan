@@ -28,6 +28,7 @@ program
   .version('0.4.0')
   .option('--root <path>', 'Workspace dir (default: $NEXPLAN_BOARD or ./.nexplan)')
   .option('--project <key>', 'Project key (default: $NEXPLAN_PROJECT or the workspace default)')
+  .option('--org <key>', 'Organization key (default: $NEXPLAN_ORG or the workspace default org)')
   .option('--json', 'JSON output');
 
 function root(): string {
@@ -46,9 +47,13 @@ async function workspace(): Promise<Workspace> {
 }
 
 // Resolve the project key for board operations.
+function orgKey(): string | undefined {
+  return program.opts().org || process.env.NEXPLAN_ORG || undefined;
+}
+
 async function projectKey(): Promise<string> {
   const ws = await workspace();
-  return ws.resolveProject(program.opts().project || process.env.NEXPLAN_PROJECT);
+  return ws.resolveProject(program.opts().project || process.env.NEXPLAN_PROJECT, orgKey());
 }
 
 // A Store scoped to the selected project, with access control applied.
@@ -57,13 +62,13 @@ async function store(write = false): Promise<Store> {
   const ws = await workspace();
   const key = await projectKey();
   const actor = process.env.NEXPLAN_AGENT || 'user';
-  await ws.assertProjectAccess(key, actor, { write });
-  return ws.getStore(key);
+  await ws.assertProjectAccess(key, actor, { write, org: orgKey() });
+  return ws.getStore(key, orgKey());
 }
 
 // Require the `admin` role for workspace management (no-op when permissions off).
 async function requireAdmin(): Promise<void> {
-  await (await workspace()).assertAdmin(process.env.NEXPLAN_AGENT || 'user');
+  await (await workspace()).assertAdmin(process.env.NEXPLAN_AGENT || 'user', orgKey());
 }
 
 function printJson(data: unknown): void {
@@ -257,6 +262,7 @@ program
     const ws = await workspace();
     const key = await projectKey();
     const res = await ws.completeWorkItem(key, id, {
+      org: orgKey(),
       note: opts.note as string,
       closeLinkedBugs: closeBugs,
       force: Boolean(opts.force),
@@ -313,7 +319,7 @@ program
     const ws = await workspace();
     const key = await projectKey();
     const actor = process.env.NEXPLAN_AGENT || 'user';
-    const w = await ws.deleteWorkItem(key, id, actor);
+    const w = await ws.deleteWorkItem(key, id, actor, orgKey());
     if (program.opts().json) return printJson(w);
     out(`deleted work item ${w.id}\n`);
   });
@@ -632,7 +638,7 @@ testCmd
     const ws = await workspace();
     const key = await projectKey();
     const actor = process.env.NEXPLAN_AGENT || 'user';
-    const res = await ws.deleteTestCase(key, id, actor, { force: Boolean(opts.force) });
+    const res = await ws.deleteTestCase(key, id, actor, { force: Boolean(opts.force), org: orgKey() });
     if (program.opts().json) return printJson(res);
     out(`deleted test case ${res.deleted.id}${res.deletedRuns ? ` and ${res.deletedRuns} run(s)` : ''}\n`);
   });
@@ -841,8 +847,8 @@ program
   .action(async () => {
     const ws = await workspace();
     const key = await projectKey();
-    await ws.assertProjectAccess(key, process.env.NEXPLAN_AGENT || 'user');
-    const s = await ws.summary(key);
+    await ws.assertProjectAccess(key, process.env.NEXPLAN_AGENT || 'user', { org: orgKey() });
+    const s = await ws.summary(key, orgKey());
     if (program.opts().json) return printJson(s);
     out(`project: ${key}\n`);
     out(`work items: ${s.totalWorkItems}\n`);
@@ -863,7 +869,7 @@ projectCmd
   .alias('ls')
   .description('List projects in the workspace.')
   .action(async () => {
-    const projects = await (await workspace()).listProjects();
+    const projects = await (await workspace()).listProjects(orgKey());
     if (program.opts().json) return printJson(projects);
     const def = await (await workspace()).getDefaultProjectKey();
     for (const p of projects) out(`${p.key}  ${p.name}${p.key === def ? '  (default)' : ''}  ${p.members.length ? `[${p.members.join(',')}]` : ''}  ${p.description}\n`);
@@ -877,7 +883,7 @@ projectCmd
   .option('--members <ids>', 'Comma-separated user ids.')
   .action(async (key: string, opts: Record<string, string>) => {
     await requireAdmin();
-    const p = await (await workspace()).createProject({ key, name: opts.name, description: opts.description, members: split(opts.members) });
+    const p = await (await workspace()).createProject({ key, name: opts.name, description: opts.description, members: split(opts.members), org: orgKey() });
     if (program.opts().json) return printJson(p);
     out(`created project ${p.key} — ${p.name}\n`);
   });
@@ -896,7 +902,7 @@ projectCmd
       name: opts.name,
       description: opts.description,
       members: opts.members === undefined ? undefined : split(opts.members),
-    });
+    }, orgKey());
     if (program.opts().json) return printJson(p);
     out(`updated project ${p.key} — ${p.name}${p.key !== key ? ` (renamed from ${key})` : ''}\n`);
   });
@@ -916,7 +922,7 @@ projectCmd
   .description('Set the default project.')
   .action(async (key: string) => {
     await requireAdmin();
-    await (await workspace()).setDefaultProject(key);
+    await (await workspace()).setDefaultProject(key, orgKey());
     out(`default project → ${key}\n`);
   });
 
@@ -938,8 +944,45 @@ projectCmd
   .description('Delete a project (cannot delete the default).')
   .action(async (key: string) => {
     await requireAdmin();
-    await (await workspace()).deleteProject(key);
+    await (await workspace()).deleteProject(key, orgKey());
     out(`deleted project ${key}\n`);
+  });
+
+const orgCmd = program.command('org').description('Organization (tenant) management.');
+
+orgCmd
+  .command('list')
+  .alias('ls')
+  .description('List organizations you belong to (platform admins: --all for every org).')
+  .option('--all', 'Platform admin: list every organization.')
+  .action(async (opts: Record<string, boolean>) => {
+    const ws = await workspace();
+    const actor = process.env.NEXPLAN_AGENT || 'user';
+    const orgs = opts.all ? await ws.listAllOrgs() : await ws.listOrgsFor(actor);
+    if (program.opts().json) return printJson(orgs);
+    for (const o of orgs) out(`${o.key}\t${o.name}\t${o.status}\n`);
+  });
+
+orgCmd
+  .command('create <key>')
+  .description('Create an organization (platform admin only).')
+  .option('--name <name>', 'Display name.')
+  .action(async (key: string, opts: Record<string, string>) => {
+    const ws = await workspace();
+    const meta = await ws.createOrg({ key, name: opts.name }, process.env.NEXPLAN_AGENT || 'user');
+    if (program.opts().json) return printJson(meta);
+    out(`created org ${meta.key} — ${meta.name}\n`);
+  });
+
+program
+  .command('migrate')
+  .description('Upgrade legacy single-board data into the multi-org layout (zero-loss, idempotent).')
+  .option('--dry-run', 'Report what would happen without writing anything.')
+  .action(async (opts: Record<string, boolean>) => {
+    const ws = await workspace();
+    const res = await ws.migrateToOrgs({ dryRun: Boolean(opts.dryRun) });
+    if (program.opts().json) return printJson(res);
+    out(res.dryRun ? 'dry-run: no changes written\n' : res.migrated ? `migrated; backup at ${res.backupDir}\n` : 'already multi-org; nothing to do\n');
   });
 
 const userCmd = program.command('user').description('User management.');

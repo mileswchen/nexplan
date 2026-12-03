@@ -76,17 +76,17 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
   })();
 
   const sign = (data: string) => createHmac('sha256', secret).update(data).digest('hex');
-  const makeToken = (userId: string) => {
-    const body = Buffer.from(JSON.stringify({ uid: userId, exp: Date.now() + SESSION_TTL * 1000 })).toString('base64url');
+  const makeToken = (userId: string, org?: string) => {
+    const body = Buffer.from(JSON.stringify({ uid: userId, org: org ?? null, exp: Date.now() + SESSION_TTL * 1000 })).toString('base64url');
     return `${body}.${sign(body)}`;
   };
-  const parseToken = (token: string): string | null => {
+  const parseToken = (token: string): { uid: string; org: string | null } | null => {
     const [body, sig] = token.split('.');
     if (!body || !sig || sign(body) !== sig) return null;
     try {
       const data = JSON.parse(Buffer.from(body, 'base64url').toString());
       if (!data.uid || data.exp < Date.now()) return null;
-      return data.uid;
+      return { uid: data.uid, org: typeof data.org === 'string' ? data.org : null };
     } catch {
       return null;
     }
@@ -100,8 +100,8 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
     }
     return null;
   };
-  const setSession = (res: Response, userId: string) => {
-    res.setHeader('Set-Cookie', `${COOKIE}=${makeToken(userId)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_TTL}`);
+  const setSession = (res: Response, userId: string, org?: string) => {
+    res.setHeader('Set-Cookie', `${COOKIE}=${makeToken(userId, org)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_TTL}`);
   };
   const clearSession = (res: Response) => {
     res.setHeader('Set-Cookie', `${COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
@@ -126,12 +126,23 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
   // Resolve the project store for a request. `?project=<key>` overrides
   // $NEXPLAN_PROJECT, which overrides the workspace default. Access is gated by
   // the project's member roster (and strict mode). Writes require a login.
+  /** Resolve the tenant for a request: ?org= > session org > workspace default. */
+  async function orgFor(req: Request, write = false): Promise<string> {
+    const user = webUser(req);
+    const cfg = await workspace.getConfig();
+    const org = (req.query.org as string) || (req as Request & { webOrg?: string | null }).webOrg || cfg.defaultOrg || 'default';
+    await workspace.assertOrgMember(org, user?.id, { write });
+    (req as Request & { orgKey?: string }).orgKey = org;
+    return org;
+  }
+
   async function storeFor(req: Request, write = false): Promise<Store> {
     const user = webUser(req);
     if (write && !user) throw httpError(401, 'please log in');
-    const key = await workspace.resolveProject((req.query.project as string) || process.env.NEXPLAN_PROJECT);
-    await workspace.assertProjectAccess(key, user?.id, { write });
-    return workspace.getStore(key);
+    const org = await orgFor(req, write);
+    const key = await workspace.resolveProject((req.query.project as string) || process.env.NEXPLAN_PROJECT, org);
+    await workspace.assertProjectAccess(key, user?.id, { write, org });
+    return workspace.getStore(key, org);
   }
 
   const app = express();
@@ -144,8 +155,10 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
   app.use(async (req, _res, next) => {
     try {
       const token = readCookie(req);
-      const uid = token ? parseToken(token) : null;
-      (req as Request & { webUser?: User | null }).webUser = uid ? await workspace.getUser(uid) : null;
+      const sess = token ? parseToken(token) : null;
+      const uid = sess?.uid ?? null;
+      (req as Request & { webUser?: User | null; webOrg?: string | null }).webUser = uid ? await workspace.getUser(uid) : null;
+      (req as Request & { webOrg?: string | null }).webOrg = sess?.org ?? null;
       next();
     } catch (e) {
       next(e);
@@ -154,7 +167,21 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
 
   // ------------------------------------------------------------ auth (web login)
   app.get('/api/auth/me', async (req, res) => {
-    res.json({ user: publicUser(webUser(req)) });
+    const user = webUser(req);
+    const orgs = user ? await workspace.listOrgsFor(user.id) : [];
+    res.json({ user: publicUser(user), orgs, org: (req as Request & { webOrg?: string | null }).webOrg ?? orgs[0]?.key ?? null });
+  });
+
+  app.post('/api/session/org', async (req, res, next) => {
+    try {
+      const user = requireLogin(req);
+      const org = String(req.body?.org || '');
+      await workspace.assertOrgMember(org, user.id, {});
+      setSession(res, user.id, org);
+      res.json({ ok: true, org });
+    } catch (e) {
+      next(e);
+    }
   });
 
   app.post('/api/auth/login', async (req, res, next) => {
@@ -164,8 +191,10 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
       if (!user || !(await workspace.verifyUserPassword(user.id, String(password || '')))) {
         return res.status(401).json({ error: 'invalid credentials' });
       }
-      setSession(res, user.id);
-      res.json({ ok: true, user: publicUser(user) });
+      const orgs = await workspace.listOrgsFor(user.id);
+      const org = orgs[0]?.key ?? (await workspace.getConfig()).defaultOrg ?? 'default';
+      setSession(res, user.id, org);
+      res.json({ ok: true, user: publicUser(user), orgs, org });
     } catch (e) {
       next(e);
     }
@@ -191,13 +220,15 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
   });
 
   // ------------------------------------------------------------ workspace
-  app.get('/api/workspace', async (_req, res, next) => {
+  app.get('/api/workspace', async (req, res, next) => {
     try {
+      const org = await orgFor(req);
       const cfg = await workspace.getConfig();
-      const projects = await workspace.listProjects();
-      const users = (await workspace.listUsers()).map((u) => publicUser(u));
-      const current = await workspace.resolveProject();
-      res.json({ ...cfg, currentProject: current, projects, users });
+      const projects = await workspace.listProjects(org);
+      const users = (await workspace.isSuper(webUser(req)?.id)) ? (await workspace.listUsers()).map((u) => publicUser(u)) : [];
+      const current = await workspace.resolveProject(undefined, org);
+      const orgs = await workspace.listOrgsFor(webUser(req)?.id);
+      res.json({ ...cfg, currentProject: current, projects, users, orgs, currentOrg: org });
     } catch (e) {
       next(e);
     }
@@ -205,8 +236,9 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
 
   app.post('/api/workspace/default-project', async (req, res, next) => {
     try {
-      await workspace.assertAdmin(requireLogin(req).id);
-      await workspace.setDefaultProject(req.body.key);
+      const org = await orgFor(req);
+      await workspace.assertAdmin(requireLogin(req).id, org);
+      await workspace.setDefaultProject(req.body.key, org);
       res.json({ ok: true, defaultProject: req.body.key });
     } catch (e) {
       next(e);
@@ -224,17 +256,17 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
   });
 
   // ------------------------------------------------------------ projects
-  app.get('/api/projects', async (_req, res, next) => {
+  app.get('/api/projects', async (req, res, next) => {
     try {
-      res.json(await workspace.listProjects());
+      res.json(await workspace.listProjects(await orgFor(req)));
     } catch (e) {
       next(e);
     }
   });
 
-  app.get('/api/projects/stats', async (_req, res, next) => {
+  app.get('/api/projects/stats', async (req, res, next) => {
     try {
-      res.json(await workspace.projectsStats());
+      res.json(await workspace.projectsStats(await orgFor(req)));
     } catch (e) {
       next(e);
     }
@@ -242,9 +274,10 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
 
   app.post('/api/projects', async (req, res, next) => {
     try {
-      await workspace.assertAdmin(requireLogin(req).id);
+      const org = await orgFor(req);
+      await workspace.assertAdmin(requireLogin(req).id, org);
       const { key, name, description, members } = req.body;
-      res.status(201).json(await workspace.createProject({ key, name, description, members }));
+      res.status(201).json(await workspace.createProject({ key, name, description, members, org }));
     } catch (e) {
       next(e);
     }
@@ -252,12 +285,13 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
 
   app.patch('/api/projects/:key', async (req, res, next) => {
     try {
-      await workspace.assertAdmin(requireLogin(req).id);
+      const org = await orgFor(req);
+      await workspace.assertAdmin(requireLogin(req).id, org);
       // `newKey` renames the project (and moves its data directory); the other
       // fields are display metadata. The response carries the resulting key so
       // the dashboard can follow the rename.
       const { newKey, name, description, members } = req.body;
-      res.json(await workspace.updateProjectFull(req.params.key, { newKey, name, description, members }));
+      res.json(await workspace.updateProjectFull(req.params.key, { newKey, name, description, members }, org));
     } catch (e) {
       next(e);
     }
@@ -265,9 +299,95 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
 
   app.delete('/api/projects/:key', async (req, res, next) => {
     try {
-      await workspace.assertAdmin(requireLogin(req).id);
-      await workspace.deleteProject(req.params.key);
+      const org = await orgFor(req);
+      await workspace.assertAdmin(requireLogin(req).id, org);
+      await workspace.deleteProject(req.params.key, org);
       res.json({ ok: true, key: req.params.key });
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // ------------------------------------------------------------ organizations
+  app.get('/api/orgs', async (req, res, next) => {
+    try {
+      res.json(await workspace.listOrgsFor(webUser(req)?.id));
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  app.get('/api/admin/orgs', async (req, res, next) => {
+    try {
+      if (!(await workspace.isSuper(requireLogin(req).id))) throw httpError(403, 'platform admin role required');
+      res.json(await workspace.listAllOrgs());
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  app.post('/api/orgs', async (req, res, next) => {
+    try {
+      const user = requireLogin(req);
+      const { key, name } = req.body || {};
+      res.status(201).json(await workspace.createOrg({ key: String(key || ''), name }, user.id));
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  app.patch('/api/orgs/:key', async (req, res, next) => {
+    try {
+      const user = requireLogin(req);
+      const { name, status, newKey } = req.body || {};
+      let meta = await workspace.getOrg(req.params.key);
+      if (!meta) throw httpError(404, `org not found: ${req.params.key}`);
+      if (newKey) meta = await workspace.renameOrg(req.params.key, String(newKey), user.id);
+      if (status) meta = await workspace.setOrgStatus(meta.key, status, user.id);
+      if (name !== undefined) {
+        if (!(await workspace.isSuper(user.id))) await workspace.assertOrgAdmin(meta.key, user.id);
+        meta = await workspace.updateOrgMeta({ ...meta, name: String(name).trim() || meta.name });
+      }
+      res.json(meta);
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  app.get('/api/orgs/:key/members', async (req, res, next) => {
+    try {
+      await workspace.assertOrgMember(req.params.key, requireLogin(req).id, {});
+      const members = await workspace.getMembers(req.params.key);
+      res.json(Object.entries(members).map(([id, m]) => ({ id, ...m })));
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  app.post('/api/orgs/:key/members', async (req, res, next) => {
+    try {
+      const user = requireLogin(req);
+      const { id, role } = req.body || {};
+      res.status(201).json(await workspace.setMember(req.params.key, String(id || ''), role || 'member', user.id));
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  app.patch('/api/orgs/:key/members/:uid', async (req, res, next) => {
+    try {
+      const user = requireLogin(req);
+      res.json(await workspace.setMember(req.params.key, req.params.uid, req.body?.role || 'member', user.id));
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  app.delete('/api/orgs/:key/members/:uid', async (req, res, next) => {
+    try {
+      const user = requireLogin(req);
+      await workspace.removeMember(req.params.key, req.params.uid, user.id);
+      res.json({ ok: true });
     } catch (e) {
       next(e);
     }
@@ -315,9 +435,10 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
   // ------------------------------------------------------------ work items
   app.get('/api/board', async (req, res, next) => {
     try {
-      const key = await workspace.resolveProject((req.query.project as string) || process.env.NEXPLAN_PROJECT);
-      await workspace.assertProjectAccess(key, webUser(req)?.id);
-      res.json(await workspace.summary(key));
+      const org = await orgFor(req);
+      const key = await workspace.resolveProject((req.query.project as string) || process.env.NEXPLAN_PROJECT, org);
+      await workspace.assertProjectAccess(key, webUser(req)?.id, { org });
+      res.json(await workspace.summary(key, org));
     } catch (e) {
       next(e);
     }
@@ -416,13 +537,15 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
   app.post('/api/workitems/:id/complete', async (req, res, next) => {
     try {
       const { note, closeLinkedBugs, force } = req.body;
-      const key = await workspace.resolveProject((req.query.project as string) || process.env.NEXPLAN_PROJECT);
+      const org = await orgFor(req);
+      const key = await workspace.resolveProject((req.query.project as string) || process.env.NEXPLAN_PROJECT, org);
       res.json(
         await workspace.completeWorkItem(key, req.params.id, {
           note,
           closeLinkedBugs,
           force: Boolean(force),
           author: me(req),
+          org,
         }),
       );
     } catch (e) {
@@ -464,8 +587,9 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
       // Delete is restricted to the item's creator or an admin (see
       // Workspace.deleteWorkItem), and here additionally requires a login.
       const actor = me(req);
-      const key = await workspace.resolveProject((req.query.project as string) || process.env.NEXPLAN_PROJECT);
-      await workspace.deleteWorkItem(key, req.params.id, actor);
+      const org = await orgFor(req);
+      const key = await workspace.resolveProject((req.query.project as string) || process.env.NEXPLAN_PROJECT, org);
+      await workspace.deleteWorkItem(key, req.params.id, actor, org);
       res.json({ ok: true, id: req.params.id });
     } catch (e) {
       next(e);
@@ -514,10 +638,11 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
   async function planStore(req: Request, write: boolean): Promise<Store> {
     const user = webUser(req);
     if (write && !user) throw httpError(401, 'please log in');
+    const org = await orgFor(req, write);
     const key = req.params.key;
-    if (!(await workspace.getProject(key))) throw httpError(404, `project not found: ${key}`);
-    await workspace.assertProjectAccess(key, user?.id, { write });
-    return workspace.getStore(key);
+    if (!(await workspace.getProject(key, org))) throw httpError(404, `project not found: ${key}`);
+    await workspace.assertProjectAccess(key, user?.id, { write, org });
+    return workspace.getStore(key, org);
   }
 
   app.get('/api/projects/:key/plans', async (req, res, next) => {
@@ -852,7 +977,14 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<http.
   });
 
   app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
-    res.status(err.status ?? 500).json({ error: err.message });
+    // Tenant isolation: missing and forbidden look identical from outside.
+    let status = err.status ?? 500;
+    if (!err.status) {
+      if (/not found/.test(err.message)) status = 404;
+      else if (/invalid (org|project) key/.test(err.message)) status = 400;
+      else if (/suspended|read-only|admin role|platform admin|no access|not a member|not registered|last org admin/.test(err.message)) status = 403;
+    }
+    res.status(status).json({ error: err.message });
   });
 
   const port = opts.port ?? Number(process.env.PORT ?? 3344);

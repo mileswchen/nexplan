@@ -302,6 +302,7 @@
 <body>
 <div class="top">
   <div class="brand">Nex<span>Plan</span></div>
+  <div class="proj" id="org-wrap"><span class="muted" data-i18n="org_label">Org</span><select id="org-select"></select></div>
   <div class="proj"><span class="muted" data-i18n="proj_label">Project</span><select id="project-select"></select></div>
   <div class="chips" id="chips"></div>
   <div class="tabs">
@@ -504,7 +505,7 @@ const I18N = {
     confirm_del_proj: 'Delete project {x}?', confirm_del_user: 'Delete user {x}?',
     form_new_item: 'New work item', form_title: 'Title', form_type: 'Type', form_priority: 'Priority',
     form_tags: 'Tags (comma-separated)', form_desc: 'Description', form_doc_link: 'Design document link (URL)', create: 'Create', open_doc: 'Open doc', doc_not_found: 'Document not found / cannot open',
-    doc_product: 'Product design doc', doc_system: 'System design doc', doc_section: 'Documents',
+    doc_product: 'Product design doc', doc_system: 'System design doc', doc_section: 'Documents', org_label: 'Org',
     doc_links: 'Other document links (on demand)', doc_links_empty: 'No extra links yet',
     doc_label_ph: 'Label (e.g. product design)', doc_url_ph: 'URL or doc slug…', doc_link_add: 'Add link', doc_link_del: 'Remove link',
     doc_link_need: 'Both a label and a URL are required',
@@ -608,7 +609,7 @@ const I18N = {
     confirm_del_proj: '删除项目 {x} ？', confirm_del_user: '删除用户 {x} ？',
     form_new_item: '新建待办', form_title: '标题', form_type: '类型', form_priority: '优先级',
     form_tags: '标签（逗号分隔）', form_desc: '描述', form_doc_link: '设计文档链接', create: '创建', open_doc: '打开文档', doc_not_found: '未找到文档，无法打开',
-    doc_product: '产品设计文档', doc_system: '系统设计文档', doc_section: '文档',
+    doc_product: '产品设计文档', doc_system: '系统设计文档', doc_section: '文档', org_label: '组织',
     doc_links: '其他文档链接（按需添加）', doc_links_empty: '暂无附加链接',
     doc_label_ph: '名称（如 产品设计文档）', doc_url_ph: 'URL 或文档 slug…', doc_link_add: '添加链接', doc_link_del: '删除链接',
     doc_link_need: '名称与链接都需填写',
@@ -698,6 +699,7 @@ function setLang(next) {
 }
 
 let project = 'default';
+let org = 'default';
 const withProject = (u) => u + (u.includes('?') ? '&' : '?') + 'project=' + encodeURIComponent(project);
 
 // Surface API/validation errors as a toast instead of failing silently.
@@ -726,6 +728,24 @@ const STATUS_ORDER = ['open','in_progress','fixed','verified','wontfix','reopene
 
 async function initProjects() {
   const w = await api.get('/api/workspace');
+  // Organization switcher (left of projects): only members see their orgs.
+  org = w.currentOrg || org || 'default';
+  const osel = $('#org-select');
+  const orgs = w.orgs || [];
+  $('#org-wrap').style.display = orgs.length ? '' : 'none';
+  osel.innerHTML = orgs.map(o => `<option value="${esc(o.key)}" ${o.key===org?'selected':''}>${esc(o.name)} (${esc(o.key)})</option>`).join('');
+  osel.value = org;
+  osel.onchange = async () => {
+    const target = osel.value;
+    if (target === org) return;
+    await api.send('/api/session/org', 'POST', { org: target });
+    org = target;
+    // Tenant switch: drop every cached view/modal so nothing leaks across orgs.
+    closeModal(); closeModalX();
+    project = 'default';
+    await initProjects();
+    await refresh();
+  };
   const sel = $('#project-select');
   sel.innerHTML = w.projects.map(p => `<option value="${esc(p.key)}" ${p.key===w.currentProject?'selected':''}>${esc(p.name)} (${esc(p.key)})</option>`).join('');
   const keys = w.projects.map(p => p.key);
@@ -1197,10 +1217,13 @@ function extractDocSlug(v) {
 // nexplan:<project>/<ref> (legacy). Yields the target project plus raw ref.
 function parseNexplanRef(v) {
   const s = String(v || '').trim();
-  let m = /^nexplan:\/\/([^/]+)\/doc\/(.+)$/i.exec(s);
+  const dec = (x) => { try { return decodeURIComponent(x); } catch (e) { return x; } };
+  // Three-segment tenant-aware form: nexplan://<org>/<project>/doc/<ref>.
+  let m = /^nexplan:\/\/([^/]+)\/([^/]+)\/doc\/(.+)$/i.exec(s);
+  if (m) return { org: dec(m[1]), project: dec(m[2]), ref: dec(m[3]) };
+  m = /^nexplan:\/\/([^/]+)\/doc\/(.+)$/i.exec(s);
   if (!m) m = /^nexplan:([^/]+)\/(.+)$/i.exec(s);
   if (!m) return null;
-  const dec = (x) => { try { return decodeURIComponent(x); } catch (e) { return x; } };
   return { project: dec(m[1]), ref: dec(m[2]) };
 }
 function resolveDocLinkValue(v) {
@@ -1208,7 +1231,7 @@ function resolveDocLinkValue(v) {
   if (!v) return null;
   if (docIsExternal(v)) return { external: v };
   const np = parseNexplanRef(v);
-  if (np) return { slug: extractDocSlug(np.ref), raw: v, project: np.project };
+  if (np) return { slug: extractDocSlug(np.ref), raw: v, project: np.project, org: np.org };
   return { slug: extractDocSlug(v), raw: v };
 }
 // Compare a doc slug/title loosely (ignore case, spaces, hyphens, underscores, dots).
@@ -1217,9 +1240,9 @@ async function listDocs(proj) {
   try { return (await api.get('/api/docs?project=' + encodeURIComponent(proj))) || []; }
   catch (e) { return []; }
 }
-// Locate a NexPlan doc for a link reference. An explicit nexplan:// project (or
-// `prefer`) wins, then the current project, then the rest; matching is by exact
-// slug, then normalized slug/title.
+// Locate a NexPlan doc for a link reference. Search stays INSIDE the current
+// organization (/api/workspace is org-scoped): explicit project wins, then the
+// current one, then the rest of the org. Cross-org refs are rejected upstream.
 async function findNexplanDoc(raw, prefer) {
   const np = parseNexplanRef(raw);
   const ref = extractDocSlug(np ? np.ref : raw);
@@ -1255,6 +1278,8 @@ async function openDocLink(v) {
   if (norm.external) { window.open(norm.external, '_blank', 'noopener'); return; }
   // A "slug=<https://...>" reference is really an external URL.
   if (docIsExternal(norm.slug)) { window.open(norm.slug, '_blank', 'noopener'); return; }
+  // Tenant isolation: an explicit other-org reference never resolves (D5).
+  if (norm.org && norm.org !== org) { notify(t('doc_not_found') + '：' + norm.raw); return; }
   const found = await findNexplanDoc(norm.raw || norm.slug, norm.project);
   if (found) { openDocModal(found.doc, found.project); return; }
   // Never navigate to the dashboard shell: report clearly instead.

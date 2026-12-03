@@ -573,6 +573,16 @@ export class Workspace {
     return meta;
   }
 
+  /** Display-name (and settings) update; caller enforces org admin / super. */
+  async updateOrgMeta(meta: OrgMeta): Promise<OrgMeta> {
+    const existing = await this.getOrg(meta.key);
+    if (!existing) throw new Error(`org not found: ${meta.key}`);
+    const updated = { ...existing, ...meta, key: existing.key, updatedAt: NOW() };
+    await this.writeJson(path.join(this.orgDir(existing.key), 'org.json'), updated);
+    await this.commitMeta(`org: update ${existing.key}`);
+    return updated;
+  }
+
   async setOrgStatus(key: string, status: OrgStatus, actor?: string): Promise<OrgMeta> {
     if (!(await this.isSuper(actor))) throw new Error('platform admin required to change org status');
     const meta = await this.getOrg(key);

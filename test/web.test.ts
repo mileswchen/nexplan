@@ -269,8 +269,8 @@ describe('web dashboard: project key and name editing', () => {
     expect(keys).not.toContain('editable');
     expect(projects.find((p) => p.key === 'renamed')?.name).toBe('Renamed project');
 
-    // The old key no longer resolves; the new one serves the same records.
-    expect((await req('GET', '/api/workitems?project=editable')).status).toBe(500);
+    // The old key no longer resolves (404, never leaks); the new one serves the same records.
+    expect((await req('GET', '/api/workitems?project=editable')).status).toBe(404);
     const items = (await req('GET', '/api/workitems?project=renamed')).body as unknown as Json[];
     expect(items.map((i) => i.id)).toEqual([itemId]);
 
