@@ -308,6 +308,30 @@ export interface User {
   passwordHash?: string;
   /** True when a default password was issued and must be changed on first login. */
   mustChangePassword?: boolean;
+  /** Platform-level marker (multi-tenant): 'super' = platform admin. Org roles live in orgs/<org>/members.json. */
+  platform?: 'super' | null;
+}
+
+/** Organization (tenant) lifecycle state. */
+export type OrgStatus = 'active' | 'suspended' | 'deleted';
+
+/** Organization metadata: `orgs/<key>/org.json`. */
+export interface OrgMeta {
+  key: string;
+  name: string;
+  status: OrgStatus;
+  createdAt: string;
+  updatedAt: string;
+  /** Default project key inside this organization. */
+  defaultProject: string;
+  /** Org-level overrides (test policy etc.), applied between workspace and project. */
+  settings?: { testPolicy?: TestPolicyOverride };
+}
+
+/** One membership entry: `orgs/<key>/members.json` maps userId → this. */
+export interface OrgMember {
+  role: UserRole;
+  joinedAt: string;
 }
 
 export interface Project {

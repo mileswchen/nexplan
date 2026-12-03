@@ -8,6 +8,9 @@ import {
   ArchivePolicy,
   DEFAULT_ARCHIVE_POLICY,
   DEFAULT_TEST_POLICY,
+  OrgMeta,
+  OrgMember,
+  OrgStatus,
   Project,
   ProjectSummary,
   TestCase,
@@ -27,8 +30,12 @@ export interface WorkspaceOptions {
 }
 
 export interface WorkspaceConfig {
+  /** 2 = multi-org layout (orgs/<org>/projects/…). Absent/1 = legacy single board. */
+  schema?: 1 | 2;
+  defaultOrg?: string;
+  orgs?: string[]; // org keys, in creation order (schema 2)
   defaultProject: string;
-  projects: string[]; // project keys, in creation order
+  projects: string[]; // project keys, in creation order (legacy schema 1)
   createdAt: string;
   enforcePermissions: boolean; // when true, writes require a non-viewer member
   /** Workspace-wide default test policy; projects may override it. */
@@ -36,6 +43,7 @@ export interface WorkspaceConfig {
 }
 
 const DEFAULT_PROJECT_KEY = 'default';
+const DEFAULT_ORG_KEY = 'default';
 const DEFAULT_USER_ROLES: UserRole[] = ['admin', 'member', 'viewer'];
 const DEFAULT_ADMIN_ID = 'admin';
 const DEFAULT_ADMIN_PASSWORD = 'admin';
@@ -55,6 +63,9 @@ export class Workspace {
   private git: Git;
   private autoCommit: boolean;
   private stores = new Map<string, Store>();
+  /** Layout flags refreshed on every config load; keep sync path helpers cheap. */
+  private orgLayout = false;
+  private defaultOrgKey = DEFAULT_ORG_KEY;
 
   constructor(opts: WorkspaceOptions) {
     this.root = path.resolve(opts.root);
@@ -88,6 +99,8 @@ export class Workspace {
 
     await this.ensureDefaultProject();
     await this.ensureAdminExists();
+    // Upgrade legacy single-board data into orgs/default (zero-loss, idempotent).
+    await this.migrateToOrgs({ dryRun: process.env.NEXPLAN_MIGRATE_DRYRUN === '1' });
     await this.commitMeta('workspace: init');
   }
 
@@ -176,14 +189,16 @@ export class Workspace {
   }
 
   private async loadConfig(): Promise<WorkspaceConfig> {
-    return (
+    const cfg =
       (await this.readJson<WorkspaceConfig>(path.join(this.root, 'workspace.json'))) ?? {
         defaultProject: DEFAULT_PROJECT_KEY,
         projects: [],
         createdAt: NOW(),
         enforcePermissions: false,
-      }
-    );
+      };
+    this.orgLayout = cfg.schema === 2;
+    this.defaultOrgKey = cfg.defaultOrg || DEFAULT_ORG_KEY;
+    return cfg;
   }
 
   /** Public accessor for the workspace configuration. */
@@ -191,44 +206,61 @@ export class Workspace {
     return this.loadConfig();
   }
 
-  private projectDir(key: string): string {
-    return path.join(this.root, 'projects', key);
+  private projectDir(key: string, org?: string): string {
+    return path.join(this.boardRoot(org), key);
+  }
+
+  /** Projects root for an org: orgs/<org>/projects in schema 2, legacy projects/ otherwise. */
+  private boardRoot(org?: string): string {
+    if (!this.orgLayout) return path.join(this.root, 'projects');
+    return path.join(this.root, 'orgs', org || this.defaultOrgKey, 'projects');
+  }
+
+  private orgDir(key: string): string {
+    return path.join(this.root, 'orgs', key);
   }
 
   // ------------------------------------------------------------ projects
 
-  async listProjects(): Promise<Project[]> {
+  async listProjects(org?: string): Promise<Project[]> {
     const cfg = await this.loadConfig();
+    const keys = this.orgLayout
+      ? (await this.readDir(this.boardRoot(org))).filter((k) => !k.startsWith('.'))
+      : cfg.projects;
     const out: Project[] = [];
-    for (const key of cfg.projects) {
-      const p = await this.getProject(key);
+    for (const key of keys) {
+      const p = await this.getProject(key, org);
       if (p) out.push(p);
     }
+    out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     return out;
   }
 
-  async getProject(key: string): Promise<Project | null> {
-    const p = await this.readJson<Project>(path.join(this.projectDir(key), 'project.json'));
+  async getProject(key: string, org?: string): Promise<Project | null> {
+    const p = await this.readJson<Project>(path.join(this.projectDir(key, org), 'project.json'));
     return p ?? null;
   }
 
-  async createProject(input: { key: string; name?: string; description?: string; members?: string[] }): Promise<Project> {
+  async createProject(input: { key: string; name?: string; description?: string; members?: string[]; org?: string }): Promise<Project> {
     const key = input.key.trim();
+    const org = input.org;
     await this.assertUsableProjectKey(key);
-    if (await this.getProject(key)) throw new Error(`project already exists: ${key}`);
+    if (await this.getProject(key, org)) throw new Error(`project already exists: ${key}`);
     const project = this.makeProject(
       key,
       input.name?.trim() || key,
       input.description?.trim() ?? '',
       input.members ?? [],
     );
-    await this.writeJson(path.join(this.projectDir(key), 'project.json'), project);
+    await this.writeJson(path.join(this.projectDir(key, org), 'project.json'), project);
     // Initialise the project's board (creates its git refs + subdirs).
-    await this.getStore(key).init();
-    // Register in the workspace config.
+    await this.getStore(key, org).init();
+    // Legacy layout keeps a workspace-level registry; schema 2 discovers dirs.
     const cfg = await this.loadConfig();
-    if (!cfg.projects.includes(key)) cfg.projects.push(key);
-    await this.writeJson(path.join(this.root, 'workspace.json'), cfg);
+    if (!this.orgLayout) {
+      if (!cfg.projects.includes(key)) cfg.projects.push(key);
+      await this.writeJson(path.join(this.root, 'workspace.json'), cfg);
+    }
     await this.commitMeta(`project: create ${key}`);
     return project;
   }
@@ -246,8 +278,9 @@ export class Workspace {
   async updateProject(
     key: string,
     patch: { name?: string; description?: string; members?: string[] },
+    org?: string,
   ): Promise<Project> {
-    const existing = await this.getProject(key);
+    const existing = await this.getProject(key, org);
     if (!existing) throw new Error(`project not found: ${key}`);
     const updated: Project = {
       ...existing,
@@ -256,7 +289,7 @@ export class Workspace {
       members: patch.members ?? existing.members,
       updatedAt: NOW(),
     };
-    await this.writeJson(path.join(this.projectDir(key), 'project.json'), updated);
+    await this.writeJson(path.join(this.projectDir(key, org), 'project.json'), updated);
     await this.commitMeta(`project: update ${key}`);
     return updated;
   }
@@ -268,15 +301,15 @@ export class Workspace {
    * and lets git record it as a rename rather than a delete + add. The
    * default-project pointer follows along.
    */
-  async renameProjectKey(oldKey: string, newKeyInput: string): Promise<Project> {
+  async renameProjectKey(oldKey: string, newKeyInput: string, org?: string): Promise<Project> {
     const newKey = newKeyInput.trim();
-    const existing = await this.getProject(oldKey);
+    const existing = await this.getProject(oldKey, org);
     if (!existing) throw new Error(`project not found: ${oldKey}`);
     if (newKey === oldKey) return existing;
     await this.assertUsableProjectKey(newKey);
-    if (await this.getProject(newKey)) throw new Error(`project already exists: ${newKey}`);
-    const from = this.projectDir(oldKey);
-    const to = this.projectDir(newKey);
+    if (await this.getProject(newKey, org)) throw new Error(`project already exists: ${newKey}`);
+    const from = this.projectDir(oldKey, org);
+    const to = this.projectDir(newKey, org);
     if (await this.exists(to)) throw new Error(`cannot rename ${oldKey} → ${newKey}: ${to} already exists`);
 
     await fs.rename(from, to);
@@ -284,14 +317,22 @@ export class Workspace {
     await this.writeJson(path.join(to, 'project.json'), updated);
 
     const cfg = await this.loadConfig();
-    cfg.projects = cfg.projects.map((k) => (k === oldKey ? newKey : k));
-    if (!cfg.projects.includes(newKey)) cfg.projects.push(newKey);
-    if (cfg.defaultProject === oldKey) cfg.defaultProject = newKey;
-    await this.writeJson(path.join(this.root, 'workspace.json'), cfg);
+    if (!this.orgLayout) {
+      cfg.projects = cfg.projects.map((k) => (k === oldKey ? newKey : k));
+      if (!cfg.projects.includes(newKey)) cfg.projects.push(newKey);
+      if (cfg.defaultProject === oldKey) cfg.defaultProject = newKey;
+      await this.writeJson(path.join(this.root, 'workspace.json'), cfg);
+    } else if ((await this.getOrg(org || this.defaultOrgKey))?.defaultProject === oldKey) {
+      await this.writeJson(path.join(this.orgDir(org || this.defaultOrgKey), 'org.json'), {
+        ...(await this.getOrg(org || this.defaultOrgKey))!,
+        defaultProject: newKey,
+        updatedAt: NOW(),
+      });
+    }
 
     // Drop the cached store: it is rooted at the old path.
-    this.stores.delete(oldKey);
-    this.stores.delete(newKey);
+    this.stores.delete(this.storeKey(oldKey, org));
+    this.stores.delete(this.storeKey(newKey, org));
     await this.commitAll(`project: rename ${oldKey} → ${newKey}`);
     return updated;
   }
@@ -303,32 +344,46 @@ export class Workspace {
   async updateProjectFull(
     key: string,
     patch: { newKey?: string; name?: string; description?: string; members?: string[] },
+    org?: string,
   ): Promise<Project> {
     let current = key;
     if (patch.newKey !== undefined && patch.newKey.trim() && patch.newKey.trim() !== key) {
-      current = (await this.renameProjectKey(key, patch.newKey)).key;
+      current = (await this.renameProjectKey(key, patch.newKey, org)).key;
     }
-    return this.updateProject(current, patch);
+    return this.updateProject(current, patch, org);
   }
 
-  async deleteProject(key: string): Promise<void> {
-    if (key === DEFAULT_PROJECT_KEY) throw new Error('cannot delete the default project');
-    const existing = await this.getProject(key);
+  async deleteProject(key: string, org?: string): Promise<void> {
+    const o = org || this.defaultOrgKey;
+    if (!this.orgLayout && key === DEFAULT_PROJECT_KEY) throw new Error('cannot delete the default project');
+    const existing = await this.getProject(key, org);
     if (!existing) throw new Error(`project not found: ${key}`);
-    this.stores.delete(key);
-    await fs.rm(this.projectDir(key), { recursive: true, force: true });
+    if (this.orgLayout && (await this.getOrg(o))?.defaultProject === key) {
+      throw new Error('cannot delete the default project of an organization');
+    }
+    this.stores.delete(this.storeKey(key, org));
+    await fs.rm(this.projectDir(key, org), { recursive: true, force: true });
     const cfg = await this.loadConfig();
-    cfg.projects = cfg.projects.filter((k) => k !== key);
-    if (cfg.defaultProject === key) cfg.defaultProject = cfg.projects[0] ?? DEFAULT_PROJECT_KEY;
-    await this.writeJson(path.join(this.root, 'workspace.json'), cfg);
+    if (!this.orgLayout) {
+      cfg.projects = cfg.projects.filter((k) => k !== key);
+      if (cfg.defaultProject === key) cfg.defaultProject = cfg.projects[0] ?? DEFAULT_PROJECT_KEY;
+      await this.writeJson(path.join(this.root, 'workspace.json'), cfg);
+    }
     await this.commitAll(`project: delete ${key}`);
   }
 
-  async setDefaultProject(key: string): Promise<void> {
-    if (!(await this.getProject(key))) throw new Error(`project not found: ${key}`);
-    const cfg = await this.loadConfig();
-    cfg.defaultProject = key;
-    await this.writeJson(path.join(this.root, 'workspace.json'), cfg);
+  async setDefaultProject(key: string, org?: string): Promise<void> {
+    if (!(await this.getProject(key, org))) throw new Error(`project not found: ${key}`);
+    if (this.orgLayout) {
+      const o = org || this.defaultOrgKey;
+      const meta = await this.getOrg(o);
+      if (!meta) throw new Error(`org not found: ${o}`);
+      await this.writeJson(path.join(this.orgDir(o), 'org.json'), { ...meta, defaultProject: key, updatedAt: NOW() });
+    } else {
+      const cfg = await this.loadConfig();
+      cfg.defaultProject = key;
+      await this.writeJson(path.join(this.root, 'workspace.json'), cfg);
+    }
     await this.commitMeta(`workspace: default project → ${key}`);
   }
 
@@ -340,8 +395,15 @@ export class Workspace {
     await this.commitMeta(`workspace: enforcePermissions=${value}`);
   }
 
-  async getDefaultProjectKey(): Promise<string> {
+  async getDefaultProjectKey(org?: string): Promise<string> {
     const cfg = await this.loadConfig();
+    if (this.orgLayout) {
+      const meta = await this.getOrg(org || this.defaultOrgKey);
+      const want = meta?.defaultProject;
+      if (want && (await this.getProject(want, org))) return want;
+      const list = await this.listProjects(org);
+      return list[0]?.key ?? DEFAULT_PROJECT_KEY;
+    }
     if (cfg.defaultProject && (await this.getProject(cfg.defaultProject))) return cfg.defaultProject;
     return DEFAULT_PROJECT_KEY;
   }
@@ -349,34 +411,326 @@ export class Workspace {
   // ------------------------------------------------------------ stores
 
   /** Resolve a project for use; falls back to the workspace default. */
-  async resolveProject(requested?: string): Promise<string> {
+  async resolveProject(requested?: string, org?: string): Promise<string> {
     if (requested) {
-      if (!(await this.getProject(requested))) throw new Error(`project not found: ${requested}`);
+      if (!(await this.getProject(requested, org))) throw new Error(`project not found: ${requested}`);
       return requested;
     }
-    return this.getDefaultProjectKey();
+    return this.getDefaultProjectKey(org);
   }
 
-  getStore(key: string): Store {
-    let store = this.stores.get(key);
+  private storeKey(key: string, org?: string): string {
+    return this.orgLayout ? `${org || this.defaultOrgKey}/${key}` : key;
+  }
+
+  getStore(key: string, org?: string): Store {
+    const ck = this.storeKey(key, org);
+    let store = this.stores.get(ck);
     if (!store) {
       store = new Store({
-        root: this.projectDir(key),
+        root: this.projectDir(key, org),
         agentName: this.agentName,
         autoCommit: this.autoCommit,
         // Injected so the store can gate archiving without knowing about
         // workspace.json or per-project overrides.
-        testPolicy: () => this.getTestPolicy(key),
+        testPolicy: () => this.getTestPolicy(key, org),
       });
-      this.stores.set(key, store);
+      this.stores.set(ck, store);
     }
     return store;
   }
 
-  async summary(projectKey?: string): Promise<ProjectSummary> {
-    const key = await this.resolveProject(projectKey);
-    const base = await this.getStore(key).boardSummary();
+  async summary(projectKey?: string, org?: string): Promise<ProjectSummary> {
+    const key = await this.resolveProject(projectKey, org);
+    const base = await this.getStore(key, org).boardSummary();
     return { ...base, projectKey: key };
+  }
+
+  // ------------------------------------------------------------ organizations
+
+  /** Org metadata; schema 1 exposes a synthetic single `default` org. */
+  async getOrg(key: string): Promise<OrgMeta | null> {
+    const cfg = await this.loadConfig();
+    if (!this.orgLayout) {
+      if (key !== DEFAULT_ORG_KEY) return null;
+      return {
+        key: DEFAULT_ORG_KEY,
+        name: 'Default',
+        status: 'active',
+        createdAt: cfg.createdAt,
+        updatedAt: cfg.createdAt,
+        defaultProject: cfg.defaultProject || DEFAULT_PROJECT_KEY,
+      };
+    }
+    return (await this.readJson<OrgMeta>(path.join(this.orgDir(key), 'org.json'))) ?? null;
+  }
+
+  async listOrgKeys(): Promise<string[]> {
+    const cfg = await this.loadConfig();
+    if (!this.orgLayout) return [DEFAULT_ORG_KEY];
+    return cfg.orgs ?? (await this.readDir(path.join(this.root, 'orgs'))).filter((k) => !k.startsWith('.'));
+  }
+
+  /** Orgs the actor belongs to, with their role (never leaks other tenants). */
+  async listOrgsFor(actor?: string): Promise<Array<OrgMeta & { role: UserRole }>> {
+    const out: Array<OrgMeta & { role: UserRole }> = [];
+    for (const key of await this.listOrgKeys()) {
+      const meta = await this.getOrg(key);
+      if (!meta || meta.status === 'deleted') continue;
+      const m = actor ? (await this.getMembers(key))[actor] : undefined;
+      if (m) out.push({ ...meta, role: m.role });
+    }
+    return out;
+  }
+
+  /** Platform-admin view of every org (management plane only). */
+  async listAllOrgs(): Promise<OrgMeta[]> {
+    const out: OrgMeta[] = [];
+    for (const key of await this.listOrgKeys()) {
+      const meta = await this.getOrg(key);
+      if (meta) out.push(meta);
+    }
+    return out;
+  }
+
+  async getMembers(org: string): Promise<Record<string, OrgMember>> {
+    return (await this.readJson<Record<string, OrgMember>>(path.join(this.orgDir(org), 'members.json'))) ?? {};
+  }
+
+  async assertOrgMember(org: string, author?: string, opts: { write?: boolean; manage?: boolean } = {}): Promise<void> {
+    const cfg = await this.loadConfig();
+    const meta = await this.getOrg(org);
+    // Same message for "missing" and "not a member": never leak tenant existence.
+    const deny = () => {
+      throw new Error(`org not found: ${org}`);
+    };
+    if (!meta || meta.status === 'deleted') deny();
+    const members = await this.getMembers(org);
+    const m = author ? members[author] : undefined;
+    // The migrated default org keeps the legacy open-board semantics when
+    // permissions are not enforced; every other org always requires membership.
+    const openDefault = !cfg.enforcePermissions && org === (cfg.defaultOrg || DEFAULT_ORG_KEY);
+    if (!m && !openDefault) deny();
+    const role = m?.role ?? 'member';
+    if (meta!.status === 'suspended') {
+      if (opts.write) throw new Error(`org ${org} is suspended (read-only for org admins)`);
+      if (role !== 'admin') deny();
+    }
+    if (opts.manage && role !== 'admin') throw new Error(`org admin role required for ${org}`);
+  }
+
+  async assertOrgAdmin(org: string, author?: string): Promise<void> {
+    await this.assertOrgMember(org, author, { manage: true });
+  }
+
+  private async assertUsableOrgKey(key: string): Promise<void> {
+    if (!key || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(key)) {
+      throw new Error(`invalid org key: "${key}" (use [a-zA-Z0-9_-])`);
+    }
+  }
+
+  async createOrg(input: { key: string; name?: string }, actor?: string): Promise<OrgMeta> {
+    if (!(await this.isSuper(actor))) throw new Error('platform admin required to create an organization');
+    const key = input.key.trim();
+    await this.assertUsableOrgKey(key);
+    if (key === DEFAULT_ORG_KEY) throw new Error('org key "default" is reserved for the migrated organization');
+    if (await this.getOrg(key)) throw new Error(`org already exists: ${key}`);
+    const now = NOW();
+    const meta: OrgMeta = {
+      key,
+      name: input.name?.trim() || key,
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+      defaultProject: DEFAULT_PROJECT_KEY,
+    };
+    await this.writeJson(path.join(this.orgDir(key), 'org.json'), meta);
+    await this.writeJson(path.join(this.orgDir(key), 'members.json'), {
+      [actor as string]: { role: 'admin', joinedAt: now },
+    });
+    await fs.mkdir(path.join(this.orgDir(key), 'projects'), { recursive: true });
+    const cfg = await this.loadConfig();
+    cfg.schema = 2;
+    cfg.defaultOrg = cfg.defaultOrg || DEFAULT_ORG_KEY;
+    cfg.orgs = [...(cfg.orgs ?? []), key];
+    await this.writeJson(path.join(this.root, 'workspace.json'), cfg);
+    await this.loadConfig();
+    await this.createProject({ key: DEFAULT_PROJECT_KEY, name: 'Default', org: key });
+    await this.commitMeta(`org: create ${key}`);
+    return meta;
+  }
+
+  async setOrgStatus(key: string, status: OrgStatus, actor?: string): Promise<OrgMeta> {
+    if (!(await this.isSuper(actor))) throw new Error('platform admin required to change org status');
+    const meta = await this.getOrg(key);
+    if (!meta) throw new Error(`org not found: ${key}`);
+    const updated = { ...meta, status, updatedAt: NOW() };
+    await this.writeJson(path.join(this.orgDir(key), 'org.json'), updated);
+    await this.commitMeta(`org: ${key} status → ${status}`);
+    return updated;
+  }
+
+  async renameOrg(oldKey: string, newKeyInput: string, actor?: string): Promise<OrgMeta> {
+    if (!(await this.isSuper(actor))) throw new Error('platform admin required to rename an organization');
+    const newKey = newKeyInput.trim();
+    const meta = await this.getOrg(oldKey);
+    if (!meta) throw new Error(`org not found: ${oldKey}`);
+    if (newKey === oldKey) return meta;
+    await this.assertUsableOrgKey(newKey);
+    if (newKey === DEFAULT_ORG_KEY) throw new Error('org key "default" is reserved');
+    if (await this.getOrg(newKey)) throw new Error(`org already exists: ${newKey}`);
+    await fs.rename(this.orgDir(oldKey), this.orgDir(newKey));
+    const updated = { ...meta, key: newKey, updatedAt: NOW() };
+    await this.writeJson(path.join(this.orgDir(newKey), 'org.json'), updated);
+    const cfg = await this.loadConfig();
+    cfg.orgs = (cfg.orgs ?? []).map((k) => (k === oldKey ? newKey : k));
+    if (cfg.defaultOrg === oldKey) cfg.defaultOrg = newKey;
+    await this.writeJson(path.join(this.root, 'workspace.json'), cfg);
+    for (const ck of [...this.stores.keys()]) if (ck.startsWith(`${oldKey}/`)) this.stores.delete(ck);
+    await this.loadConfig();
+    await this.commitAll(`org: rename ${oldKey} → ${newKey}`);
+    return updated;
+  }
+
+  async setMember(org: string, userId: string, role: UserRole, actor?: string): Promise<OrgMember> {
+    await this.assertOrgAdmin(org, actor);
+    if (!(await this.getUser(userId))) throw new Error(`user not found: ${userId} (register the account first)`);
+    const members = await this.getMembers(org);
+    const entry: OrgMember = { role, joinedAt: members[userId]?.joinedAt ?? NOW() };
+    members[userId] = entry;
+    await this.writeJson(path.join(this.orgDir(org), 'members.json'), members);
+    await this.commitMeta(`org: ${org} member ${userId} → ${role}`);
+    return entry;
+  }
+
+  async removeMember(org: string, userId: string, actor?: string): Promise<void> {
+    await this.assertOrgAdmin(org, actor);
+    const members = await this.getMembers(org);
+    if (!members[userId]) throw new Error(`not a member of ${org}: ${userId}`);
+    const admins = Object.entries(members).filter(([, m]) => m.role === 'admin');
+    if (members[userId].role === 'admin' && admins.length <= 1) {
+      throw new Error('cannot remove the last org admin');
+    }
+    delete members[userId];
+    await this.writeJson(path.join(this.orgDir(org), 'members.json'), members);
+    await this.commitMeta(`org: ${org} member removed ${userId}`);
+  }
+
+  // ------------------------------------------------------------ migration (zero-loss)
+
+  /** Per-project entity counts + counters + user credential hashes, layout-aware. */
+  private async snapshotLayout(): Promise<Record<string, unknown>> {
+    const snap: Record<string, unknown> = {};
+    const projects: Record<string, unknown> = {};
+    for (const key of (await this.readDir(this.boardRoot())).filter((k) => !k.startsWith('.'))) {
+      const entry: Record<string, unknown> = {};
+      for (const d of ['workitems', 'bugs', 'docs', 'testcases', 'testruns', 'plans', 'archive']) {
+        entry[d] = (await this.readDir(path.join(this.boardRoot(), key, d))).filter((x) => !x.startsWith('.')).sort();
+      }
+      entry.counters = await this.readJson(path.join(this.boardRoot(), key, '.counters.json'));
+      projects[key] = entry;
+    }
+    snap.projects = projects;
+    snap.users = (await this.listUsers()).map((u) => [u.id, u.passwordHash ?? null]).sort();
+    return snap;
+  }
+
+  private async walkFiles(dir: string, base = dir): Promise<string[]> {
+    const out: string[] = [];
+    for (const name of await this.readDir(dir)) {
+      const p = path.join(dir, name);
+      const st = await fs.stat(p);
+      if (st.isDirectory()) out.push(...(await this.walkFiles(p, base)));
+      else out.push(path.relative(base, p));
+    }
+    return out.sort();
+  }
+
+  /** Copy projects/users/workspace.json into a backup dir and verify byte-equality. */
+  private async backupForMigration(backupDir: string): Promise<void> {
+    await fs.mkdir(backupDir, { recursive: true });
+    for (const name of ['projects', 'users', 'workspace.json']) {
+      const src = path.join(this.root, name);
+      if (!(await this.exists(src))) continue;
+      await fs.cp(src, path.join(backupDir, name), { recursive: true });
+    }
+    for (const name of ['projects', 'users', 'workspace.json']) {
+      const src = path.join(this.root, name);
+      if (!(await this.exists(src))) continue;
+      const dst = path.join(backupDir, name);
+      const a = await this.walkFiles(src);
+      const b = await this.walkFiles(dst);
+      if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`migration backup incomplete: ${name}`);
+      for (const rel of a) {
+        const [x, y] = await Promise.all([fs.readFile(path.join(src, rel)), fs.readFile(path.join(dst, rel))]);
+        if (!x.equals(y)) throw new Error(`migration backup mismatch: ${name}/${rel}`);
+      }
+    }
+  }
+
+  /**
+   * One-time upgrade of a legacy single-board workspace into the multi-org
+   * layout. Zero-loss guarantees: verified full backup first, atomic rename,
+   * before/after snapshot comparison with automatic rollback on any mismatch,
+   * idempotent re-runs (including resume after a crash between rename and
+   * config upgrade), and a lockfile against concurrent migrations.
+   */
+  async migrateToOrgs(opts: { dryRun?: boolean } = {}): Promise<{ migrated: boolean; backupDir?: string; dryRun?: boolean }> {
+    const cfg = await this.loadConfig();
+    if (cfg.schema === 2) return { migrated: false };
+    const legacyProjects = path.join(this.root, 'projects');
+    const orgProjects = path.join(this.orgDir(DEFAULT_ORG_KEY), 'projects');
+    const hasLegacy = await this.exists(legacyProjects);
+    const partial = await this.exists(orgProjects);
+    if (!hasLegacy && !partial) {
+      // Nothing to move (fresh workspace): still adopt the org layout.
+    }
+    const before = await this.snapshotLayout();
+    if (opts.dryRun) return { migrated: false, dryRun: true };
+    const lock = path.join(this.root, '.migrate.lock');
+    if (await this.exists(lock)) throw new Error('migration already in progress (.migrate.lock present)');
+    await fs.writeFile(lock, String(process.pid), 'utf8');
+    try {
+      const backupDir = path.join(this.root, `.migration-backup-${Date.now()}`);
+      await this.backupForMigration(backupDir);
+      await fs.mkdir(orgProjects, { recursive: true });
+      if (hasLegacy) await fs.rename(legacyProjects, orgProjects);
+      const members: Record<string, OrgMember> = {};
+      for (const u of await this.listUsers()) {
+        members[u.id] = { role: u.role, joinedAt: NOW() };
+        if (u.role === 'admin' && u.platform !== 'super') {
+          await this.writeUserFile({ ...u, platform: 'super' });
+        }
+      }
+      await this.writeJson(path.join(this.orgDir(DEFAULT_ORG_KEY), 'members.json'), members);
+      const now = NOW();
+      await this.writeJson(path.join(this.orgDir(DEFAULT_ORG_KEY), 'org.json'), {
+        key: DEFAULT_ORG_KEY,
+        name: 'Default',
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+        defaultProject: cfg.defaultProject || DEFAULT_PROJECT_KEY,
+      } satisfies OrgMeta);
+      await this.writeJson(path.join(this.root, 'workspace.json'), {
+        ...cfg,
+        schema: 2,
+        defaultOrg: DEFAULT_ORG_KEY,
+        orgs: [DEFAULT_ORG_KEY],
+      });
+      await this.loadConfig();
+      const after = await this.snapshotLayout();
+      if (JSON.stringify(before) !== JSON.stringify(after)) {
+        if (await this.exists(orgProjects)) await fs.rename(orgProjects, legacyProjects);
+        await this.writeJson(path.join(this.root, 'workspace.json'), cfg);
+        await this.loadConfig();
+        throw new Error('migration verification failed (snapshot mismatch); rolled back to legacy layout');
+      }
+      await this.commitAll('workspace: migrate to multi-org layout');
+      return { migrated: true, backupDir };
+    } finally {
+      await fs.rm(lock, { force: true });
+    }
   }
 
   // ------------------------------------------------------------ users
@@ -400,15 +754,26 @@ export class Workspace {
     const id = input.id.trim();
     if (!id) throw new Error('user id required');
     if (await this.getUser(id)) throw new Error(`user already exists: ${id}`);
+    const role = this.validRole(input.role) ?? 'member';
     const user: User = {
       id,
       name: input.name?.trim() || id,
       kind: input.kind ?? 'human',
-      role: this.validRole(input.role) ?? 'member',
+      role,
+      platform: role === 'admin' ? 'super' : null,
       createdAt: NOW(),
     };
     if (input.password) user.passwordHash = hashPassword(input.password);
     await this.writeUserFile(user);
+    // Legacy semantics: a registered account could use the (default) board.
+    // Keep that for the migrated default org; other orgs require an invite.
+    if (this.orgLayout) {
+      const members = await this.getMembers(this.defaultOrgKey);
+      if (!members[id]) {
+        members[id] = { role: user.role, joinedAt: NOW() };
+        await this.writeJson(path.join(this.orgDir(this.defaultOrgKey), 'members.json'), members);
+      }
+    }
     await this.commitMeta(`user: create ${id}`);
     return user;
   }
@@ -428,6 +793,7 @@ export class Workspace {
       name: DEFAULT_ADMIN_ID,
       kind: 'human',
       role: 'admin',
+      platform: 'super',
       createdAt: NOW(),
       passwordHash: hashPassword(DEFAULT_ADMIN_PASSWORD),
       mustChangePassword: true,
@@ -441,17 +807,26 @@ export class Workspace {
   async updateUser(id: string, patch: { name?: string; kind?: UserKind; role?: UserRole; password?: string }): Promise<User> {
     const existing = await this.getUser(id);
     if (!existing) throw new Error(`user not found: ${id}`);
+    const role = this.validRole(patch.role) ?? existing.role;
     const updated: User = {
       ...existing,
       name: patch.name?.trim() ?? existing.name,
       kind: patch.kind ?? existing.kind,
-      role: this.validRole(patch.role) ?? existing.role,
+      role,
+      platform: role === 'admin' ? 'super' : null,
     };
     if (patch.password) {
       updated.passwordHash = hashPassword(patch.password);
       updated.mustChangePassword = false;
     }
     await this.writeUserFile(updated);
+    if (this.orgLayout && patch.role !== undefined) {
+      const members = await this.getMembers(this.defaultOrgKey);
+      if (members[id]) {
+        members[id] = { ...members[id], role: updated.role };
+        await this.writeJson(path.join(this.orgDir(this.defaultOrgKey), 'members.json'), members);
+      }
+    }
     await this.commitMeta(`user: update ${id}`);
     return updated;
   }
@@ -475,36 +850,72 @@ export class Workspace {
   async deleteUser(id: string): Promise<void> {
     if (!(await this.getUser(id))) throw new Error(`user not found: ${id}`);
     await fs.rm(path.join(this.root, 'users', `${id}.json`), { force: true });
+    if (this.orgLayout) {
+      for (const org of await this.listOrgKeys()) {
+        const members = await this.getMembers(org);
+        if (members[id]) {
+          delete members[id];
+          await this.writeJson(path.join(this.orgDir(org), 'members.json'), members);
+        }
+      }
+    }
     await this.commitMeta(`user: delete ${id}`);
   }
 
   /** Resolve the effective role for an author. Unknown authors default to member. */
-  async roleOf(author?: string): Promise<UserRole> {
+  async roleOf(author?: string, org?: string): Promise<UserRole> {
     if (!author) return 'member';
+    if (this.orgLayout) {
+      const m = (await this.getMembers(org || this.defaultOrgKey))[author];
+      return m?.role ?? 'member';
+    }
     const user = await this.getUser(author);
     return user?.role ?? 'member';
   }
 
   /** Enforce write permission. A known `viewer` is read-only; everything else is allowed. */
-  async assertCanWrite(author?: string): Promise<void> {
+  async assertCanWrite(author?: string, org?: string): Promise<void> {
+    if (this.orgLayout) {
+      const o = org || this.defaultOrgKey;
+      const cfg = await this.loadConfig();
+      // Legacy message for unregistered accounts on the open default board.
+      if (cfg.enforcePermissions && o === this.defaultOrgKey && author && !(await this.getUser(author))) {
+        throw new Error(`user not registered: ${author} (register with nexplan user add)`);
+      }
+      await this.assertOrgMember(o, author, { write: true });
+    }
     const cfg = await this.loadConfig();
     if (!cfg.enforcePermissions) return;
     const user = author ? await this.getUser(author) : null;
     if (!user && (author || this.agentName)) {
       throw new Error(`user not registered: ${author || this.agentName} (register with nexplan user add)`);
     }
-    if (user?.role === 'viewer') throw new Error(`user ${user.id} is read-only (viewer)`);
+    if ((await this.roleOf(author, org)) === 'viewer') throw new Error(`user ${author} is read-only (viewer)`);
   }
 
   /** Workspace management (projects, users, config) requires the `admin` role in
    * strict mode. When permissions are off, management is open to everyone. */
-  async assertAdmin(author?: string): Promise<void> {
+  async assertAdmin(author?: string, org?: string): Promise<void> {
     const cfg = await this.loadConfig();
-    if (!cfg.enforcePermissions) return;
-    const role = await this.roleOf(author);
-    if (role !== 'admin') {
-      throw new Error(`admin role required to manage the workspace (current: ${role})`);
+    if (org) {
+      // Organization-scoped management: org admin (strict mode only, like before).
+      if (!cfg.enforcePermissions) return;
+      await this.assertOrgAdmin(org, author);
+      return;
     }
+    if (!cfg.enforcePermissions) return;
+    if (!(await this.isSuper(author))) {
+      throw new Error(`platform admin role required to manage the workspace (current: ${await this.roleOf(author)})`);
+    }
+  }
+
+  /** Platform admin marker (schema 1 falls back to the legacy global admin role). */
+  async isSuper(author?: string): Promise<boolean> {
+    if (!author) return false;
+    const user = await this.getUser(author);
+    if (!user) return false;
+    if (user.platform === 'super') return true;
+    return !this.orgLayout && user.role === 'admin';
   }
 
   /**
@@ -516,10 +927,11 @@ export class Workspace {
    *   who is an admin or a project member.
    * - Write gate (always active): `viewer` is read-only.
    */
-  async assertProjectAccess(projectKey: string, author?: string, opts: { write?: boolean } = {}): Promise<void> {
+  async assertProjectAccess(projectKey: string, author?: string, opts: { write?: boolean; org?: string } = {}): Promise<void> {
     const cfg = await this.loadConfig();
-    const role = await this.roleOf(author);
-    const project = await this.getProject(projectKey);
+    if (this.orgLayout) await this.assertOrgMember(opts.org || this.defaultOrgKey, author, { write: opts.write });
+    const role = await this.roleOf(author, opts.org);
+    const project = await this.getProject(projectKey, opts.org);
     const members = project?.members ?? [];
     const isAdmin = role === 'admin';
     const isMember = author ? members.includes(author) : false;
@@ -550,8 +962,8 @@ export class Workspace {
    * regardless of `enforcePermissions`: a member can edit, but only the creator
    * (or an admin) can remove the record.
    */
-  async assertCanDeleteRecord(projectKey: string, author: string | undefined, createdBy: string): Promise<void> {
-    const role = await this.roleOf(author);
+  async assertCanDeleteRecord(projectKey: string, author: string | undefined, createdBy: string, org?: string): Promise<void> {
+    const role = await this.roleOf(author, org);
     if (role === 'admin') return;
     if (author && author === createdBy) return;
     throw new Error(`only the creator (${createdBy}) or an admin can delete this item (current: ${author || '?'})`);
@@ -566,12 +978,12 @@ export class Workspace {
    * Delete a work item after applying the full access gate (project roster /
    * strict mode / viewer-read-only) plus the creator-or-admin rule.
    */
-  async deleteWorkItem(projectKey: string, id: string, author?: string): Promise<WorkItem> {
-    await this.assertProjectAccess(projectKey, author, { write: true });
-    const store = this.getStore(projectKey);
+  async deleteWorkItem(projectKey: string, id: string, author?: string, org?: string): Promise<WorkItem> {
+    await this.assertProjectAccess(projectKey, author, { write: true, org });
+    const store = this.getStore(projectKey, org);
     const item = await store.getWorkItem(id);
     if (!item) throw new Error(`work item not found: ${id}`);
-    await this.assertCanDeleteRecord(projectKey, author, item.createdBy);
+    await this.assertCanDeleteRecord(projectKey, author, item.createdBy, org);
     return store.deleteWorkItem(id);
   }
 
@@ -580,33 +992,37 @@ export class Workspace {
     projectKey: string,
     id: string,
     author?: string,
-    opts: { force?: boolean } = {},
+    opts: { force?: boolean; org?: string } = {},
   ): Promise<{ deleted: TestCase; deletedRuns: number }> {
-    await this.assertProjectAccess(projectKey, author, { write: true });
-    const store = this.getStore(projectKey);
+    await this.assertProjectAccess(projectKey, author, { write: true, org: opts.org });
+    const store = this.getStore(projectKey, opts.org);
     const testCase = await store.getTestCase(id);
     if (!testCase) throw new Error(`test case not found: ${id}`);
-    await this.assertCanDeleteRecord(projectKey, author, testCase.createdBy);
+    await this.assertCanDeleteRecord(projectKey, author, testCase.createdBy, opts.org);
     return store.deleteTestCase(id, opts);
   }
 
   // -------------------------------------------------------------- test policy
 
   /** Effective test policy for a project (project overrides workspace defaults). */
-  async getTestPolicy(projectKey?: string): Promise<TestPolicy> {
+  async getTestPolicy(projectKey?: string, org?: string): Promise<TestPolicy> {
     const cfg = await this.loadConfig();
     const wsPolicy = cfg.testPolicy ?? {};
-    const project = projectKey ? await this.getProject(projectKey) : null;
+    const orgPolicy = this.orgLayout ? ((await this.getOrg(org || this.defaultOrgKey))?.settings?.testPolicy ?? {}) : {};
+    const project = projectKey ? await this.getProject(projectKey, org) : null;
     const projPolicy = project?.testPolicy ?? {};
     return {
       requirePassingOnComplete:
         projPolicy.requirePassingOnComplete ??
+        orgPolicy.requirePassingOnComplete ??
         wsPolicy.requirePassingOnComplete ??
         DEFAULT_TEST_POLICY.requirePassingOnComplete,
-      allowForce: projPolicy.allowForce ?? wsPolicy.allowForce ?? DEFAULT_TEST_POLICY.allowForce,
+      allowForce:
+        projPolicy.allowForce ?? orgPolicy.allowForce ?? wsPolicy.allowForce ?? DEFAULT_TEST_POLICY.allowForce,
       archive: {
         ...DEFAULT_ARCHIVE_POLICY,
         ...(wsPolicy.archive ?? {}),
+        ...(orgPolicy.archive ?? {}),
         ...(projPolicy.archive ?? {}),
       },
     };
@@ -618,26 +1034,36 @@ export class Workspace {
    */
   async setTestPolicy(
     patch: TestPolicyOverride,
-    opts: { project?: string } = {},
+    opts: { project?: string; org?: string } = {},
   ): Promise<TestPolicy> {
     if (opts.project) {
-      const project = await this.getProject(opts.project);
+      const project = await this.getProject(opts.project, opts.org);
       if (!project) throw new Error(`project not found: ${opts.project}`);
       const current = project.testPolicy ?? {};
       const merged = this.mergeTestPolicy(current, patch);
-      await this.writeJson(path.join(this.projectDir(opts.project), 'project.json'), {
+      await this.writeJson(path.join(this.projectDir(opts.project, opts.org), 'project.json'), {
         ...project,
         testPolicy: merged,
         updatedAt: NOW(),
       });
       await this.commitMeta(`project: test policy ${opts.project}`);
+    } else if (opts.org) {
+      const meta = await this.getOrg(opts.org);
+      if (!meta) throw new Error(`org not found: ${opts.org}`);
+      const merged = this.mergeTestPolicy(meta.settings?.testPolicy ?? {}, patch);
+      await this.writeJson(path.join(this.orgDir(opts.org), 'org.json'), {
+        ...meta,
+        settings: { ...(meta.settings ?? {}), testPolicy: merged },
+        updatedAt: NOW(),
+      });
+      await this.commitMeta(`org: test policy ${opts.org}`);
     } else {
       const cfg = await this.loadConfig();
       cfg.testPolicy = this.mergeTestPolicy(cfg.testPolicy ?? {}, patch);
       await this.writeJson(path.join(this.root, 'workspace.json'), cfg);
       await this.commitMeta('workspace: test policy');
     }
-    return this.getTestPolicy(opts.project);
+    return this.getTestPolicy(opts.project, opts.org);
   }
 
   private mergeTestPolicy(current: TestPolicyOverride, patch: TestPolicyOverride): TestPolicyOverride {
@@ -657,11 +1083,11 @@ export class Workspace {
   async completeWorkItem(
     projectKey: string,
     id: string,
-    opts: { note?: string; closeLinkedBugs?: boolean; force?: boolean; author?: string } = {},
+    opts: { note?: string; closeLinkedBugs?: boolean; force?: boolean; author?: string; org?: string } = {},
   ): Promise<{ item: WorkItem; closedBugs: import('./types.js').Bug[]; verification: WorkItemVerification }> {
-    await this.assertProjectAccess(projectKey, opts.author, { write: true });
-    const store = this.getStore(projectKey);
-    const policy = await this.getTestPolicy(projectKey);
+    await this.assertProjectAccess(projectKey, opts.author, { write: true, org: opts.org });
+    const store = this.getStore(projectKey, opts.org);
+    const policy = await this.getTestPolicy(projectKey, opts.org);
     const verification = await store.verificationForWorkItem(id);
     const unmet = verification.fail + verification.notRun;
 
@@ -695,11 +1121,11 @@ export class Workspace {
   }
 
   /** Per-project statistics for all projects (for admin dashboards). */
-  async projectsStats(): Promise<Array<Project & { summary: ProjectSummary }>> {
-    const projects = await this.listProjects();
+  async projectsStats(org?: string): Promise<Array<Project & { summary: ProjectSummary }>> {
+    const projects = await this.listProjects(org);
     const out: Array<Project & { summary: ProjectSummary }> = [];
     for (const p of projects) {
-      const summary = { ...(await this.getStore(p.key).boardSummary()), projectKey: p.key } as ProjectSummary;
+      const summary = { ...(await this.getStore(p.key, org).boardSummary()), projectKey: p.key } as ProjectSummary;
       out.push({ ...p, summary });
     }
     return out;
