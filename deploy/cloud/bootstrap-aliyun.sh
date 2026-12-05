@@ -46,6 +46,16 @@ echo "== zero-loss verify"
 sudo -u "$RUN_USER" node "$APP/scripts/board-migrate-check.mjs" snapshot "$BOARD/.nexplan" > /tmp/s1.json
 node "$APP/scripts/board-migrate-check.mjs" verify /tmp/s0.json /tmp/s1.json
 
+echo "== sshd key-only hardening (key auth already proven by this session)"
+mkdir -p /etc/ssh/sshd_config.d
+cat > /etc/ssh/sshd_config.d/99-nexplan.conf <<'EOF'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin prohibit-password
+EOF
+grep -q '^Include /etc/ssh/sshd_config.d/\*.conf' /etc/ssh/sshd_config || echo 'Include /etc/ssh/sshd_config.d/*.conf' >> /etc/ssh/sshd_config
+sshd -t && { systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null || service sshd reload; }
+
 echo "== mcp token"
 if [ ! -f /etc/nexplan/mcp-token ]; then
   node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))' > /etc/nexplan/mcp-token
