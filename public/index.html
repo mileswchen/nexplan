@@ -321,6 +321,7 @@
   <button class="btn" id="login-btn">Log in</button>
   <span class="muted" id="whoami" style="display:none"></span>
   <button class="btn" id="logout-btn" style="display:none">Log out</button>
+  <button class="btn" id="change-pw-btn" style="display:none" data-i18n="change_password">Change password</button>
   <button class="btn" id="refresh" data-i18n="refresh">Refresh</button>
 </div>
 
@@ -591,7 +592,7 @@ const I18N = {
     form_role: 'Role', add: 'Add', alert_id: 'Please enter an ID',
     login: 'Log in', logout: 'Log out', login_title: 'Log in',
     login_id: 'ID', login_password: 'Password', login_hint: 'Enter your login credentials',
-    change_password_title: 'Change password', new_password: 'New password',
+    change_password_title: 'Change password', change_password: 'Change password', new_password: 'New password',
     password_required: 'Password required', form_password: 'Password (optional)',
     // tests
     search_case_ph: 'Search test cases…', all_results: 'All results', new_case: '+ New test case',
@@ -707,7 +708,7 @@ const I18N = {
     form_role: '角色', add: '添加', alert_id: '请输入 ID',
     login: '登录', logout: '退出', login_title: '登录',
     login_id: 'ID', login_password: '密码', login_hint: '请输入登录凭据',
-    change_password_title: '修改密码', new_password: '新密码',
+    change_password_title: '修改密码', change_password: '修改密码', new_password: '新密码',
     password_required: '请输入密码', form_password: '密码（可选）',
     // tests
     search_case_ph: '搜索测试用例…', all_results: '全部结果', new_case: '+ 新建用例',
@@ -2589,18 +2590,20 @@ function newUserForm() {
 // ---------------- auth ----------------
 let currentUser = null;
 function renderAuth() {
-  const li = $('#login-btn'), who = $('#whoami'), lo = $('#logout-btn');
+  const li = $('#login-btn'), who = $('#whoami'), lo = $('#logout-btn'), cp = $('#change-pw-btn');
   li.textContent = t('login');
   if (currentUser) {
     li.style.display = 'none';
     who.style.display = 'inline-flex';
     who.textContent = `${currentUser.name} (${currentUser.role})`;
     lo.style.display = 'inline-flex';
+    cp.style.display = 'inline-flex';
   } else {
     li.style.display = 'inline-flex';
     li.classList.add('primary');
     who.style.display = 'none';
     lo.style.display = 'none';
+    cp.style.display = 'none';
   }
 }
 async function checkAuth() {
@@ -2942,6 +2945,7 @@ $('#new-project').onclick = newProjectForm;
 $('#new-user').onclick = newUserForm;
 $('#lang-select').onchange = (e) => setLang(e.target.value);
 $('#login-btn').onclick = loginForm;
+$('#change-pw-btn').onclick = () => changePasswordForm();
 $('#logout-btn').onclick = async () => {
   try { await api.send('/api/auth/logout', 'POST', {}); } catch (e) { /* ignore */ }
   currentUser = null;
