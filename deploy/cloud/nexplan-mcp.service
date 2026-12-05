@@ -12,7 +12,9 @@ Environment=MCP_HOST=0.0.0.0
 Environment=NEXPLAN_BOARD=/opt/nexplan/board/.nexplan
 Environment=NEXPLAN_AGENT=cloud-mcp
 # REQUIRED on any non-LAN exposure: clients send Authorization: Bearer <token>
-Environment=NEXPLAN_MCP_TOKEN=CHANGE_ME_LONG_RANDOM
+# token 存 /etc/nexplan/mcp-token.env（NEXPLAN_MCP_TOKEN=<hex>，600）；raw 副本 /etc/nexplan/mcp-token。
+# 轮换：/usr/local/bin/nexplan-rotate-mcp-token（见 nexplan-rotate-mcp-token.sh），或改 env 文件后 restart。
+EnvironmentFile=/etc/nexplan/mcp-token.env
 # WG peers (key-holders) may skip bearer; everyone else still needs the token
 Environment=NEXPLAN_MCP_TRUST_SUBNET=10.8.0.0/24
 ExecStart=/usr/bin/node dist/mcp/http-server.js

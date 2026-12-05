@@ -1,0 +1,2 @@
+# nexplan board 每日备份（安装到 /etc/cron.d/nexplan-backup，chmod 644）
+10 3 * * * root /usr/local/bin/nexplan-backup.sh >> /var/log/nexplan-backup.log 2>&1
