@@ -4,6 +4,7 @@
 #   sudo bash wg-ubuntu-setup.sh --up     # after ECS peer added: bring up + enable at boot
 # Idempotent: keeps existing key/conf; roaming across WiFi/NAT is automatic (keepalive 25).
 set -euo pipefail
+umask 077
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
 command -v wg >/dev/null || { apt-get update -y && apt-get install -y wireguard; }
