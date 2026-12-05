@@ -8,7 +8,7 @@ User=nexplan
 WorkingDirectory=/opt/nexplan/app
 Environment=NODE_ENV=production
 Environment=MCP_PORT=3345
-Environment=MCP_HOST=127.0.0.1
+Environment=MCP_HOST=0.0.0.0
 Environment=NEXPLAN_BOARD=/opt/nexplan/board/.nexplan
 Environment=NEXPLAN_AGENT=cloud-mcp
 # REQUIRED on any non-LAN exposure: clients send Authorization: Bearer <token>

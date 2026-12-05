@@ -8,6 +8,8 @@ User=nexplan
 WorkingDirectory=/opt/nexplan/app
 Environment=NODE_ENV=production
 Environment=PORT=3344
+# bind all interfaces; public reachability is blocked by security group (zero TCP inbound)
+Environment=HOST=0.0.0.0
 Environment=NEXPLAN_BOARD=/opt/nexplan/board/.nexplan
 Environment=NEXPLAN_AGENT=cloud-web
 ExecStart=/usr/bin/node dist/web/server.js
