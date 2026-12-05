@@ -1,0 +1,23 @@
+[Unit]
+Description=NexPlan web dashboard (multi-tenant)
+After=network.target
+
+[Service]
+Type=simple
+User=nexplan
+WorkingDirectory=/opt/nexplan/app
+Environment=NODE_ENV=production
+Environment=PORT=3344
+Environment=NEXPLAN_BOARD=/opt/nexplan/board/.nexplan
+Environment=NEXPLAN_AGENT=cloud-web
+ExecStart=/usr/bin/node dist/web/server.js
+Restart=always
+RestartSec=3
+# hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/opt/nexplan/board
+
+[Install]
+WantedBy=multi-user.target

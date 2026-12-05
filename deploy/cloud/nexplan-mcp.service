@@ -1,0 +1,25 @@
+[Unit]
+Description=NexPlan MCP streamable-HTTP endpoint (multi-tenant)
+After=network.target
+
+[Service]
+Type=simple
+User=nexplan
+WorkingDirectory=/opt/nexplan/app
+Environment=NODE_ENV=production
+Environment=MCP_PORT=3345
+Environment=MCP_HOST=127.0.0.1
+Environment=NEXPLAN_BOARD=/opt/nexplan/board/.nexplan
+Environment=NEXPLAN_AGENT=cloud-mcp
+# REQUIRED on any non-LAN exposure: clients send Authorization: Bearer <token>
+Environment=NEXPLAN_MCP_TOKEN=CHANGE_ME_LONG_RANDOM
+ExecStart=/usr/bin/node dist/mcp/http-server.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/opt/nexplan/board
+
+[Install]
+WantedBy=multi-user.target
