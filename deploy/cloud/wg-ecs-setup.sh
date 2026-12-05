@@ -6,6 +6,7 @@
 # Security group afterwards: allow UDP 51820 from your egress /32 ONLY;
 # remove any public TCP 22/443 inbound — ssh/web/MCP go through the tunnel.
 set -euo pipefail
+umask 077
 MAC_PUB="${1:?usage: wg-ecs-setup.sh <mac-public-key>}"
 if ! command -v wg >/dev/null; then
   if command -v apt-get >/dev/null; then
