@@ -272,7 +272,9 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
     {
       title: 'Get a backlog item',
       description: 'Fetch a single work item by id (e.g. WI-3).',
-      inputSchema: z.object({ id: z.string().describe('Work item id, e.g. WI-3.'), project: projectOpt }),
+      inputSchema: z.object({ id: z.string().describe('Work item id, e.g. WI-3.'), project: projectOpt ,
+        author: z.string().optional(),
+        org: z.string().optional()}),
     },
     async (args) => {
       const { store } = await projectStore(workspace, args);
@@ -441,7 +443,9 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
 
   server.registerTool(
     'nexplan_docs_list',
-    { title: 'List documents', description: 'List design/decision documents with their metadata.', inputSchema: z.object({ project: projectOpt }) },
+    { title: 'List documents', description: 'List design/decision documents with their metadata.', inputSchema: z.object({ project: projectOpt ,
+        author: z.string().optional(),
+        org: z.string().optional()}) },
     async (args) => {
       const { store } = await projectStore(workspace, args);
       return ok(await store.listDocs());
@@ -450,7 +454,9 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
 
   server.registerTool(
     'nexplan_docs_get',
-    { title: 'Get a document', description: 'Fetch a document by slug (file name without .md).', inputSchema: z.object({ slug: z.string(), project: projectOpt }) },
+    { title: 'Get a document', description: 'Fetch a document by slug (file name without .md).', inputSchema: z.object({ slug: z.string(), project: projectOpt ,
+        author: z.string().optional(),
+        org: z.string().optional()}) },
     async (args) => {
       const { store } = await projectStore(workspace, args);
       const doc = await store.getDoc(args.slug);
@@ -508,7 +514,9 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
 
   server.registerTool(
     'nexplan_docs_history',
-    { title: 'Document version history', description: 'List the version history (git commits) of a document, newest first.', inputSchema: z.object({ slug: z.string(), limit: z.number().int().positive().optional(), project: projectOpt }) },
+    { title: 'Document version history', description: 'List the version history (git commits) of a document, newest first.', inputSchema: z.object({ slug: z.string(), limit: z.number().int().positive().optional(), project: projectOpt ,
+        author: z.string().optional(),
+        org: z.string().optional()}) },
     async (args) => {
       const { store } = await projectStore(workspace, args);
       return ok(await store.docHistory(args.slug, args.limit ?? 100));
@@ -517,7 +525,9 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
 
   server.registerTool(
     'nexplan_docs_diff',
-    { title: 'Diff two document versions', description: 'Show a git diff of a document between two commits in a project.', inputSchema: z.object({ slug: z.string(), shaA: z.string(), shaB: z.string(), project: projectOpt }) },
+    { title: 'Diff two document versions', description: 'Show a git diff of a document between two commits in a project.', inputSchema: z.object({ slug: z.string(), shaA: z.string(), shaB: z.string(), project: projectOpt ,
+        author: z.string().optional(),
+        org: z.string().optional()}) },
     async (args) => {
       const { store } = await projectStore(workspace, args);
       return ok(await store.docDiff(args.slug, args.shaA, args.shaB));
@@ -573,7 +583,9 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
 
   server.registerTool(
     'nexplan_bug_list',
-    { title: 'List bugs', description: 'List/filter bugs in a project.', inputSchema: z.object({ status: z.union([bugStatuses, z.array(bugStatuses)]).optional(), severity: z.union([bugSeverities, z.array(bugSeverities)]).optional(), assignee: z.string().optional(), query: z.string().optional(), limit: z.number().int().positive().optional(), project: projectOpt }) },
+    { title: 'List bugs', description: 'List/filter bugs in a project.', inputSchema: z.object({ status: z.union([bugStatuses, z.array(bugStatuses)]).optional(), severity: z.union([bugSeverities, z.array(bugSeverities)]).optional(), assignee: z.string().optional(), query: z.string().optional(), limit: z.number().int().positive().optional(), project: projectOpt ,
+        author: z.string().optional(),
+        org: z.string().optional()}) },
     async (args) => {
       const { store } = await projectStore(workspace, args);
       return ok(await store.listBugs(args as never));
@@ -582,7 +594,9 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
 
   server.registerTool(
     'nexplan_bug_get',
-    { title: 'Get a bug', description: 'Fetch a single bug by id (e.g. BUG-1).', inputSchema: z.object({ id: z.string(), project: projectOpt }) },
+    { title: 'Get a bug', description: 'Fetch a single bug by id (e.g. BUG-1).', inputSchema: z.object({ id: z.string(), project: projectOpt ,
+        author: z.string().optional(),
+        org: z.string().optional()}) },
     async (args) => {
       const { store } = await projectStore(workspace, args);
       const bug = await store.getBug(args.id);
@@ -605,7 +619,9 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
 
   server.registerTool(
     'nexplan_status',
-    { title: 'Project status', description: 'Summary counts by status and recent activity for a project.', inputSchema: z.object({ project: projectOpt }) },
+    { title: 'Project status', description: 'Summary counts by status and recent activity for a project.', inputSchema: z.object({ project: projectOpt ,
+        author: z.string().optional(),
+        org: z.string().optional()}) },
     async (args) => ok(await workspace.summary(requestedProject(args), requestedOrg(args))),
   );
 
@@ -618,7 +634,9 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         '(a failing case whose guarded bug is already marked fixed/verified → re-check the fix; otherwise a failing ' +
         'case → fix it, preferring its linked work item); then the highest-priority unowned backlog item; then any ' +
         'open bug.',
-      inputSchema: z.object({ assignee: z.string().optional(), project: projectOpt }),
+      inputSchema: z.object({ assignee: z.string().optional(), project: projectOpt ,
+        author: z.string().optional(),
+        org: z.string().optional()}),
     },
     async (args) => {
       const { store } = await projectStore(workspace, args);
@@ -682,7 +700,8 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
 
   server.registerTool(
     'nexplan_project_list',
-    { title: 'List projects', description: 'List projects in the current organization.', inputSchema: z.object({ org: orgOpt }) },
+    { title: 'List projects', description: 'List projects in the current organization.', inputSchema: z.object({ org: orgOpt ,
+        author: z.string().optional()}) },
     async (args) => ok(await workspace.listProjects(requestedOrg(args))),
   );
 
@@ -863,7 +882,9 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
 
   server.registerTool(
     'nexplan_user_list',
-    { title: 'List users', description: 'List registered users (humans + agents).', inputSchema: z.object({}) },
+    { title: 'List users', description: 'List registered users (humans + agents).', inputSchema: z.object({
+        author: z.string().optional(),
+        org: z.string().optional()}) },
     async () => ok(await workspace.listUsers()),
   );
 
@@ -1219,7 +1240,9 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
       description:
         'List the project\'s plans with derived values: span (min start / max end), ' +
         'duration-weighted progress, per-task effective progress and validation warnings (FS conflicts).',
-      inputSchema: z.object({ project: projectOpt }),
+      inputSchema: z.object({ project: projectOpt ,
+        author: z.string().optional(),
+        org: z.string().optional()}),
     },
     async (args) => {
       const { store } = await projectStore(workspace, args);
@@ -1235,7 +1258,9 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
       description:
         'Get one plan with its tasks, each carrying the effective progress ' +
         '(manual → stored progress, done → 100; workitems → linked WI status aggregation) plus warnings.',
-      inputSchema: z.object({ id: z.string().min(1).describe('Plan id (PLAN-N).'), project: projectOpt }),
+      inputSchema: z.object({ id: z.string().min(1).describe('Plan id (PLAN-N).'), project: projectOpt ,
+        author: z.string().optional(),
+        org: z.string().optional()}),
     },
     async (args) => {
       const { store } = await projectStore(workspace, args);
