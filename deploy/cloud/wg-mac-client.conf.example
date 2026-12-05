@@ -1,0 +1,13 @@
+# Mac WireGuard client (import into the App Store "WireGuard" app).
+# Replace SERVER_PUB and ECS_PUBLIC_IP; private key lives only in ~/.config/nexplan-wg/mac.key.
+# AllowedIPs = WG subnet only (split tunnel): normal internet traffic untouched.
+[Interface]
+PrivateKey = MAC_PRIVATE_KEY
+Address = 10.8.0.2/24
+DNS = 223.5.5.5
+
+[Peer]
+PublicKey = SERVER_PUB
+Endpoint = ECS_PUBLIC_IP:51820
+AllowedIPs = 10.8.0.0/24
+PersistentKeepalive = 25
