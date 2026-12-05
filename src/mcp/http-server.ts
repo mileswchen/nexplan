@@ -45,14 +45,35 @@ async function main(): Promise<void> {
   const app = express();
 
   // Optional shared-secret gate: protects the board when the endpoint is exposed
-  // on a LAN. ZCode lets you add per-server request headers.
+  // on a LAN. Clients that cannot send headers (e.g. some MCP UIs) may instead
+  // come from a trusted subnet (NEXPLAN_MCP_TRUST_SUBNET, comma-separated CIDRs):
+  // possession of a WireGuard peer key is then the authentication boundary.
+  const trustSubnets = (process.env.NEXPLAN_MCP_TRUST_SUBNET || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const ipv4 = (ip: string): number | null => {
+    const v = ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+    if (!/^\d+\.\d+\.\d+\.\d+$/.test(v)) return null;
+    return v.split('.').reduce((n, o) => ((n << 8) + Number(o)) >>> 0, 0) >>> 0;
+  };
+  const inTrust = (ip: string): boolean => {
+    const addr = ipv4(ip);
+    if (addr === null) return false;
+    for (const cidr of trustSubnets) {
+      const [net, bitsStr] = cidr.split('/');
+      const bits = Number(bitsStr ?? 32);
+      const base = ipv4(net);
+      if (base === null || bits < 0 || bits > 32) continue;
+      const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+      if ((addr & mask) === (base & mask)) return true;
+    }
+    return false;
+  };
   if (token) {
     app.use((req, res, next) => {
-      if (req.headers.authorization !== `Bearer ${token}`) {
-        res.status(401).json({ error: 'unauthorized' });
+      if (inTrust(req.ip ?? '') || req.headers.authorization === `Bearer ${token}`) {
+        next();
         return;
       }
-      next();
+      res.status(401).json({ error: 'unauthorized' });
     });
   }
 

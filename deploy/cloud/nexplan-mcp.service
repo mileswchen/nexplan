@@ -13,6 +13,8 @@ Environment=NEXPLAN_BOARD=/opt/nexplan/board/.nexplan
 Environment=NEXPLAN_AGENT=cloud-mcp
 # REQUIRED on any non-LAN exposure: clients send Authorization: Bearer <token>
 Environment=NEXPLAN_MCP_TOKEN=CHANGE_ME_LONG_RANDOM
+# WG peers (key-holders) may skip bearer; everyone else still needs the token
+Environment=NEXPLAN_MCP_TRUST_SUBNET=10.8.0.0/24
 ExecStart=/usr/bin/node dist/mcp/http-server.js
 Restart=always
 RestartSec=3
