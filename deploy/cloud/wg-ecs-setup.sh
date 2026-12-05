@@ -8,7 +8,19 @@
 set -euo pipefail
 MAC_PUB="${1:?usage: wg-ecs-setup.sh <mac-public-key>}"
 if ! command -v wg >/dev/null; then
-  if command -v apt-get >/dev/null; then apt-get update -y && apt-get install -y wireguard; else dnf install -y wireguard-tools; fi
+  if command -v apt-get >/dev/null; then
+    apt-get update -y && apt-get install -y wireguard
+  else
+    # Alinux3 default repos lack wireguard-tools: try plus repo, then Aliyun EPEL mirror.
+    dnf install -y wireguard-tools || {
+      dnf install -y dnf-plugins-core && dnf config-manager --set-enabled plus || true
+      dnf install -y wireguard-tools || {
+        dnf install -y https://mirrors.aliyun.com/epel/epel-release-latest-8.noarch.rpm
+        sed -i 's|^metalink=|#metalink=|; s|^#baseurl=.*epel|baseurl=https://mirrors.aliyun.com/epel|' /etc/yum.repos.d/epel*.repo
+        dnf install -y wireguard-tools
+      }
+    }
+  fi
 fi
 mkdir -p /etc/wireguard && chmod 700 /etc/wireguard
 [ -f /etc/wireguard/server.key ] || { wg genkey > /etc/wireguard/server.key; chmod 600 /etc/wireguard/server.key; }
