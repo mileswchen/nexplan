@@ -16,7 +16,7 @@ echo "== snapshot local board"
 node "$HERE/scripts/board-migrate-check.mjs" snapshot "$BOARD" > "$TMP/s0.json"
 
 echo "== pack board (git history included) + app bundle"
-tar -czf "$TMP/nexplan-board.tgz" -C "$(dirname "$BOARD")" "$(basename "$BOARD")"
+tar --no-mac-metadata -czf "$TMP/nexplan-board.tgz" -C "$(dirname "$BOARD")" "$(basename "$BOARD")"
 git -C "$HERE" bundle create "$TMP/nexplan-app.bundle" --all
 
 echo "== ship to $ALIAS"

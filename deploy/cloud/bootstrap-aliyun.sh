@@ -37,6 +37,7 @@ npm run build
 echo "== board restore (only if absent)"
 if [ ! -d "$BOARD/.nexplan" ]; then
   tar -xzf /tmp/nexplan-board.tgz -C "$BOARD"
+  find "$BOARD" -name '._*' -type f -delete   # AppleDouble junk from macOS tar, never board data
 else
   echo "cloud board already exists; NOT overwriting"
 fi
