@@ -39,6 +39,9 @@ AllowedIPs = 10.8.0.2/32
 EOF
 chmod 600 /etc/wireguard/wg0.conf
 systemctl enable --now wg-quick@wg0
+# peer-to-peer traffic (mac <-> ubuntu) needs forwarding on the hub
+sysctl -w net.ipv4.ip_forward=1
+echo "net.ipv4.ip_forward = 1" > /etc/sysctl.d/99-nexplan-wg.conf
 systemctl --no-pager --lines=0 status wg-quick@wg0 | head -5
 echo "SERVER_PUB=$(cat /etc/wireguard/server.pub)"
 echo "OK: wg0 up on 10.8.0.1:51820/udp. Next: SG UDP 51820 from egress /32; drop public TCP 22/443."
