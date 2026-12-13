@@ -242,6 +242,9 @@
   .md hr { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
   .md del { color: var(--muted); }
   /* ---- plans / gantt ---- */
+  .wi-pick { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; max-height: 120px; overflow: auto; }
+  .wi-pick .chip { cursor: pointer; }
+  .wi-pick .chip.on { outline: 2px solid var(--accent); }
   .gantt-summary { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; margin-bottom: 10px;
     font-size: 13px; color: var(--muted); }
   .gantt-summary b { color: var(--text); }
@@ -409,6 +412,7 @@
       </div>
       <div class="spacer"></div>
       <button class="btn" id="edit-plan" data-i18n="plan_edit">Settings</button>
+      <button class="btn" id="gen-tasks" data-i18n="gen_tasks">Generate from board</button>
       <button class="btn" id="new-task" data-i18n="new_task">+ Task</button>
       <button class="btn primary" id="new-plan" data-i18n="new_plan">+ New plan</button>
     </div>
@@ -640,6 +644,12 @@ const I18N = {
     form_task_status: 'Status', form_deps: 'Dependencies (task ids, comma-separated)',
     form_assignee: 'Assignee', form_milestone: 'Milestone', form_work_items: 'Linked work items (WI-N, comma-separated)',
     form_note: 'Note', delete_task: 'Delete task', confirm_del_task: 'Delete task {x}?',
+    gen_tasks: 'Generate from board', gen_title: 'Generate tasks from work items',
+    gen_level: 'WI level', gen_start: 'Start date', gen_days: 'Days per task',
+    gen_chain: 'Chain tasks with FS dependencies', gen_skip_linked: 'already linked — skipped',
+    gen_none: 'No work items at this level', gen_done: 'tasks created', generate: 'Generate',
+    form_wi_level: 'Pick by level', form_wi_all: 'All levels',
+    form_subtree: 'Aggregate subtree completion (recommended for level-1 WIs)',
   },
   zh: {
     title: 'NexPlan 项目管理',
@@ -756,6 +766,12 @@ const I18N = {
     form_task_status: '状态', form_deps: '前置依赖（任务 ID，逗号分隔）',
     form_assignee: '负责人', form_milestone: '里程碑', form_work_items: '关联工作项（WI-N，逗号分隔）',
     form_note: '备注', delete_task: '删除任务', confirm_del_task: '删除任务 {x} ？',
+    gen_tasks: '从看板生成任务', gen_title: '从工作项生成任务',
+    gen_level: 'WI 层级', gen_start: '开始日期', gen_days: '每任务天数',
+    gen_chain: '按 FS 依赖串联任务', gen_skip_linked: '个已链接，跳过',
+    gen_none: '该层级没有工作项', gen_done: '个任务已生成', generate: '生成',
+    form_wi_level: '按层级选择', form_wi_all: '全部层级',
+    form_subtree: '按子树完成度聚合（挂第一层 WI 建议勾选）',
   }
 };
 
@@ -2671,6 +2687,15 @@ const isoAddDays = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 8640000
 const isoToday = () => new Date().toISOString().slice(0, 10);
 const daysBetween = (a, b) => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 86400000);
 const plansBase = () => '/api/projects/' + encodeURIComponent(project) + '/plans';
+
+/** Fresh full WI forest for the plan picker/generator (independent of board filters). */
+async function fetchWiTree() {
+  const roots = await api.get('/api/workitems?' + new URLSearchParams({ project, tree: '1' }).toString());
+  const out = [];
+  const walk = (n) => { out.push(n); (n.childNodes || []).forEach(walk); };
+  (roots || []).forEach(walk);
+  return out; // every node carries depth (1 = top level)
+}
 /** Hover tooltip content: activity name + period (also covers truncated left-column titles). */
 const ganttTip = (tk) => `<b>${esc((tk.milestone ? '◆ ' : '') + tk.id + ' ' + tk.title)}</b>` +
   `<span>${esc(tk.start)} → ${esc(tk.end)}</span>`;
@@ -2764,7 +2789,8 @@ function renderGantt(v) {
       `<rect class="g-bar" x="${bx}" y="${y}" width="${bw}" height="${GANTT_BAR}" rx="4"/>` +
       `<rect class="g-fill" x="${bx}" y="${y}" width="${Math.max(0, bw * (tk.effectiveProgress || 0) / 100)}" height="${GANTT_BAR}" rx="4" clip-path="url(#${cid})"/>` +
       (tk.progressSource === 'workitems'
-        ? `<g><rect class="g-auto-badge" x="${bx + bw + 4}" y="${y + 2}" width="32" height="14" rx="4"/><text x="${bx + bw + 20}" y="${y + 12}" text-anchor="middle" font-size="9">auto</text></g>`
+        ? (() => { const sub = tk.wiProgress === 'subtree'; const w = sub ? 56 : 32;
+            return `<g><rect class="g-auto-badge" x="${bx + bw + 4}" y="${y + 2}" width="${w}" height="14" rx="4"/><text x="${bx + bw + 4 + w / 2}" y="${y + 12}" text-anchor="middle" font-size="9">${sub ? 'auto·sub' : 'auto'}</text></g>`; })()
         : '') +
       `</g>`;
   });
@@ -2794,7 +2820,7 @@ function renderGantt(v) {
   const leftRows = v.tasks.map((tk) => `
     <div class="gantt-row${tk.milestone ? ' is-milestone' : ''}" data-task="${esc(tk.id)}" data-tip="${ganttTip(tk)}">
       <div class="g-l1"><span class="g-id">${esc(tk.id)}</span><span class="g-title">${esc(tk.title)}</span><b>${tk.effectiveProgress || 0}%</b></div>
-      <div class="g-l2">${esc(tk.start)} → ${esc(tk.end)}${tk.assignee ? ' · ' + esc(tk.assignee) : ''}${tk.progressSource === 'workitems' ? ' · auto' : ''}${(tk.deps || []).length ? ' · ←' + tk.deps.map(d => esc(d.id)).join(',') : ''}</div>
+      <div class="g-l2">${esc(tk.start)} → ${esc(tk.end)}${tk.assignee ? ' · ' + esc(tk.assignee) : ''}${tk.progressSource === 'workitems' ? (tk.wiProgress === 'subtree' ? ' · auto·subtree' : ' · auto') : ''}${(tk.deps || []).length ? ' · ←' + tk.deps.map(d => esc(d.id)).join(',') : ''}</div>
     </div>`).join('');
 
   return head + `
@@ -2841,6 +2867,13 @@ function taskDrawer(v, task) {
     <label>${esc(t('form_assignee'))}</label><input type="text" id="tk-assignee" value="${esc(tk.assignee || '')}" />
     <label><input type="checkbox" id="tk-milestone" ${tk.milestone ? 'checked' : ''} style="width:auto" /> ${esc(t('form_milestone'))}</label>
     <label>${esc(t('form_work_items'))}</label><input type="text" id="tk-wis" value="${esc((tk.workItems || []).join(', '))}" placeholder="WI-1, WI-2" />
+    <label>${esc(t('form_wi_level'))}</label>
+    <select id="tk-wi-level">
+      <option value="">${esc(t('form_wi_all'))}</option>
+      ${[1, 2, 3].map(n => `<option value="${n}">${esc(fmt('hier_level', { n }))}</option>`).join('')}
+    </select>
+    <div id="tk-wi-pick" class="wi-pick"></div>
+    <label><input type="checkbox" id="tk-subtree" ${tk.wiProgress === 'subtree' ? 'checked' : ''} ${auto ? '' : 'disabled'} style="width:auto" /> ${esc(t('form_subtree'))}</label>
     <label>${esc(t('form_note'))}</label><input type="text" id="tk-note" value="${esc(tk.note || '')}" />
     <div class="row" style="margin-top:16px">
       ${isNew ? '' : `<button class="btn" id="tk-del">${esc(t('delete_task'))}</button><div class="spacer" style="flex:1"></div>`}
@@ -2855,7 +2888,27 @@ function taskDrawer(v, task) {
     const inp = $('#tk-progress');
     inp.disabled = isAuto;
     if (isAuto) inp.value = tk.effectiveProgress || 0; // derived from work items, read-only
+    $('#tk-subtree').disabled = !isAuto;
   };
+  // Level-filtered WI picker: chips toggle membership in the comma list above.
+  let wiNodes = [];
+  const renderPick = () => {
+    const lvl = $('#tk-wi-level').value;
+    const linked = new Set($('#tk-wis').value.split(',').map(s => s.trim()).filter(Boolean));
+    const list = wiNodes.filter(n => !lvl || String(n.depth || 1) === lvl);
+    $('#tk-wi-pick').innerHTML = list.length
+      ? list.map(n => `<span class="chip${linked.has(n.id) ? ' on' : ''}" data-wi="${esc(n.id)}" title="${esc(n.title)}">${esc(n.id)} · ${esc(n.title.slice(0, 18))}</span>`).join('')
+      : `<span class="muted">${esc(t('gen_none'))}</span>`;
+    $('#tk-wi-pick').querySelectorAll('[data-wi]').forEach(ch => ch.onclick = () => {
+      const cur = $('#tk-wis').value.split(',').map(s => s.trim()).filter(Boolean);
+      const id = ch.dataset.wi;
+      $('#tk-wis').value = (cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id]).join(', ');
+      renderPick();
+    });
+  };
+  fetchWiTree().then(nodes => { wiNodes = nodes; renderPick(); }).catch(() => { /* toasted by api.get */ });
+  $('#tk-wi-level').onchange = renderPick;
+  $('#tk-wis').oninput = renderPick;
   $('#tk-cancel').onclick = close;
   $('#tk-save').onclick = async () => {
     const body = {
@@ -2869,6 +2922,8 @@ function taskDrawer(v, task) {
       assignee: $('#tk-assignee').value.trim() || null,
       milestone: $('#tk-milestone').checked,
       workItems: $('#tk-wis').value.split(',').map((s) => s.trim()).filter(Boolean),
+      // only send when meaningful: checked → subtree; unchecked but previously set → status
+      wiProgress: $('#tk-subtree').checked ? 'subtree' : (tk.wiProgress ? 'status' : undefined),
       note: $('#tk-note').value,
     };
     try {
@@ -2923,6 +2978,73 @@ function setGanttZoom(z) {
   renderPlans();
 }
 
+/**
+ * Batch-create plan tasks from the WIs at a chosen level — "plan against
+ * level-1 WIs". Level 1 defaults to subtree aggregation (a milestone's own
+ * status stays in_progress while its children land); deeper levels use the
+ * plain status mapping. Already-linked WIs are skipped.
+ */
+async function genTasksForm(v) {
+  let nodes;
+  try { nodes = await fetchWiTree(); } catch (e) { return; }
+  const linked = new Set(v.tasks.flatMap(tk => tk.workItems || []));
+  modalShell(`
+    <h3>${esc(t('gen_title'))} · ${esc(v.id)}</h3>
+    <label>${esc(t('gen_level'))}</label>
+    <select id="gen-level">${[1, 2, 3].map(n => `<option value="${n}" ${n === 1 ? 'selected' : ''}>${esc(fmt('hier_level', { n }))}</option>`).join('')}</select>
+    <div class="row2">
+      <div><label>${esc(t('gen_start'))}</label><input type="date" id="gen-start" value="${isoToday()}" /></div>
+      <div><label>${esc(t('gen_days'))}</label><input type="number" id="gen-days" min="1" max="365" value="7" /></div>
+    </div>
+    <label><input type="checkbox" id="gen-chain" style="width:auto" /> ${esc(t('gen_chain'))}</label>
+    <div id="gen-preview" class="wi-pick" style="max-height:180px"></div>
+    <div class="row" style="margin-top:14px">
+      <button class="btn" id="gen-cancel">${esc(t('cancel'))}</button>
+      <button class="btn primary" id="gen-ok">${esc(t('generate'))}</button>
+    </div>`);
+  const atLevel = () => nodes.filter(n => String(n.depth || 1) === $('#gen-level').value);
+  const candidates = () => atLevel().filter(n => !linked.has(n.id));
+  const renderPreview = () => {
+    const list = candidates();
+    const skipped = atLevel().length - list.length;
+    $('#gen-preview').innerHTML = (list.length
+      ? list.map(n => `<span class="chip" title="${esc(n.title)}">${esc(n.id)} · ${esc(n.title.slice(0, 24))}</span>`).join('')
+      : `<span class="muted">${esc(t('gen_none'))}</span>`) +
+      (skipped ? `<div class="muted" style="width:100%">${skipped} ${esc(t('gen_skip_linked'))}</div>` : '');
+    $('#gen-ok').disabled = !list.length;
+  };
+  $('#gen-level').onchange = renderPreview;
+  renderPreview();
+  $('#gen-cancel').onclick = closeModalX;
+  $('#gen-ok').onclick = async () => {
+    const list = candidates();
+    if (!list.length) return;
+    const days = Math.max(1, Number($('#gen-days').value) || 7);
+    const chain = $('#gen-chain').checked;
+    const subtree = $('#gen-level').value === '1';
+    let start = $('#gen-start').value || isoToday();
+    let prevId = null;
+    $('#gen-ok').disabled = true;
+    try {
+      for (const n of list) {
+        const end = isoAddDays(start, days - 1);
+        const body = {
+          title: `${n.id} · ${n.title}`, start, end, status: 'todo',
+          progressSource: 'workitems', workItems: [n.id],
+          wiProgress: subtree ? 'subtree' : 'status',
+        };
+        if (chain && prevId) body.deps = [{ id: prevId }];
+        const created = await api.send(`${plansBase()}/${v.id}/tasks`, 'POST', body);
+        prevId = created.id;
+        start = isoAddDays(end, 1);
+      }
+      closeModalX();
+      notify(`${list.length} ${t('gen_done')}`);
+      await loadPlans();
+    } catch (e) { $('#gen-ok').disabled = false; /* toasted by api.send */ }
+  };
+}
+
 // ---------------- wiring ----------------
 function showTab(name) {
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
@@ -2967,6 +3089,7 @@ $('#gz-day').onclick = () => setGanttZoom('day');
 $('#gz-week').onclick = () => setGanttZoom('week');
 $('#gz-month').onclick = () => setGanttZoom('month');
 $('#new-plan').onclick = () => planForm(null);
+$('#gen-tasks').onclick = () => { const v = plansList.find(p => p.id === planId); if (v) genTasksForm(v); else notify(t('plan_empty')); };
 $('#edit-plan').onclick = () => { const v = plansList.find(p => p.id === planId); if (v) planForm(v); };
 $('#new-task').onclick = () => { const v = plansList.find(p => p.id === planId); if (v) taskDrawer(v, null); };
 
