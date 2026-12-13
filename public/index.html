@@ -245,6 +245,7 @@
   .wi-pick { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; max-height: 120px; overflow: auto; }
   .wi-pick .chip { cursor: pointer; }
   .wi-pick .chip.on { outline: 2px solid var(--accent); }
+  .gantt-row.g-new { background: var(--panel2); box-shadow: inset 0 0 0 2px var(--accent); }
   .gantt-summary { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; margin-bottom: 10px;
     font-size: 13px; color: var(--muted); }
   .gantt-summary b { color: var(--text); }
@@ -648,6 +649,7 @@ const I18N = {
     gen_level: 'WI level', gen_start: 'Start date', gen_days: 'Days per task',
     gen_chain: 'Chain tasks with FS dependencies', gen_skip_linked: 'already linked — skipped',
     gen_none: 'No work items at this level', gen_done: 'tasks created', generate: 'Generate',
+    gen_archived_warn: 'This plan is archived — new tasks will be added to the archived plan. Switch to a live plan first if unintended.',
     form_wi_level: 'Pick by level', form_wi_all: 'All levels',
     form_subtree: 'Aggregate subtree completion (recommended for level-1 WIs)',
   },
@@ -770,6 +772,7 @@ const I18N = {
     gen_level: 'WI 层级', gen_start: '开始日期', gen_days: '每任务天数',
     gen_chain: '按 FS 依赖串联任务', gen_skip_linked: '个已链接，跳过',
     gen_none: '该层级没有工作项', gen_done: '个任务已生成', generate: '生成',
+    gen_archived_warn: '当前计划已归档——新任务将加入归档计划。如非本意，请先切换到在用计划。',
     form_wi_level: '按层级选择', form_wi_all: '全部层级',
     form_subtree: '按子树完成度聚合（挂第一层 WI 建议勾选）',
   }
@@ -2679,6 +2682,8 @@ function changePasswordForm() {
 // ---------------- plans / gantt (hand-written SVG, zero deps) ----------------
 let plansList = [];
 let planId = null;
+/** Pending "scroll to newly generated tasks" target, re-applied across renders. */
+let ganttFocus = null;
 let ganttZoom = 'day';
 const GANTT_PX = { day: 30, week: 10, month: 3.4 }; // px per day, per zoom level
 const GANTT_ROW = 36, GANTT_HEAD = 46, GANTT_BAR = 18, GANTT_PAD_LEFT = 280;
@@ -2702,7 +2707,8 @@ const ganttTip = (tk) => `<b>${esc((tk.milestone ? '◆ ' : '') + tk.id + ' ' + 
 
 async function loadPlans() {
   plansList = await api.get(plansBase());
-  if (!plansList.some(p => p.id === planId)) planId = (plansList[0] || {}).id || null;
+  // Prefer a live plan over an archived one when (re)selecting by default.
+  if (!plansList.some(p => p.id === planId)) planId = (plansList.find(p => p.status !== 'archived') || plansList[0] || {}).id || null;
   renderPlans();
 }
 
@@ -2711,7 +2717,7 @@ function renderPlans() {
     `<option value="${esc(p.id)}" ${p.id === planId ? 'selected' : ''}>${esc(p.title)} · ${esc(p.id)}${p.status !== 'active' ? ' (' + esc(p.status) + ')' : ''}</option>`).join('');
   const v = plansList.find(p => p.id === planId);
   $('#plan-view').innerHTML = v ? renderGantt(v) : `<div class="empty">${esc(t('plan_empty'))}</div>`;
-  if (v) bindGantt(v);
+  if (v) { bindGantt(v); applyGanttFocus(v); }
 }
 
 /** One Gantt canvas: sticky left task column + SVG time grid (day/week/month zoom). */
@@ -2990,6 +2996,7 @@ async function genTasksForm(v) {
   const linked = new Set(v.tasks.flatMap(tk => tk.workItems || []));
   modalShell(`
     <h3>${esc(t('gen_title'))} · ${esc(v.id)}</h3>
+    ${v.status === 'archived' ? `<div class="gantt-warnings">⚠ ${esc(t('gen_archived_warn'))}</div>` : ''}
     <label>${esc(t('gen_level'))}</label>
     <select id="gen-level">${[1, 2, 3].map(n => `<option value="${n}" ${n === 1 ? 'selected' : ''}>${esc(fmt('hier_level', { n }))}</option>`).join('')}</select>
     <div class="row2">
@@ -3024,6 +3031,7 @@ async function genTasksForm(v) {
     const subtree = $('#gen-level').value === '1';
     let start = $('#gen-start').value || isoToday();
     let prevId = null;
+    const createdIds = [];
     $('#gen-ok').disabled = true;
     try {
       for (const n of list) {
@@ -3035,14 +3043,41 @@ async function genTasksForm(v) {
         };
         if (chain && prevId) body.deps = [{ id: prevId }];
         const created = await api.send(`${plansBase()}/${v.id}/tasks`, 'POST', body);
+        createdIds.push(created.id);
         prevId = created.id;
         start = isoAddDays(end, 1);
       }
       closeModalX();
-      notify(`${list.length} ${t('gen_done')}`);
+      notify(`${list.length} ${t('gen_done')} (${createdIds[0]}–${createdIds[createdIds.length - 1]})`);
+      // Long plans append new tasks below the fold. Record a focus target; renderPlans
+      // (re)applies scroll+flash after EVERY render, so a late concurrent loadPlans
+      // re-render cannot wipe the scroll position or the highlight.
+      ganttFocus = { plan: v.id, ids: createdIds.slice(), at: Date.now(), timer: 0 };
       await loadPlans();
     } catch (e) { $('#gen-ok').disabled = false; /* toasted by api.send */ }
   };
+}
+
+/** Scroll the first newly generated task into view and flash the new rows. */
+function applyGanttFocus(v) {
+  if (!ganttFocus || ganttFocus.plan !== v.id || Date.now() - ganttFocus.at > 6000) { ganttFocus = null; return; }
+  const scroll = document.querySelector('#plan-view .gantt-scroll');
+  const first = ganttFocus.ids[0];
+  const row = scroll && document.querySelector(`#plan-view .gantt-row[data-task="${first}"]`);
+  if (!scroll || !row) return;
+  scroll.scrollTop = Math.max(0, row.offsetTop - scroll.clientHeight / 2);
+  const clip = document.getElementById(`clip-${v.id}-${first}`);
+  const clipRect = clip && clip.querySelector('rect');
+  if (clipRect) scroll.scrollLeft = Math.max(0, parseFloat(clipRect.getAttribute('x')) - 80);
+  ganttFocus.ids.forEach(id => {
+    const r = document.querySelector(`#plan-view .gantt-row[data-task="${id}"]`);
+    if (r) r.classList.add('g-new');
+  });
+  clearTimeout(ganttFocus.timer);
+  ganttFocus.timer = setTimeout(() => {
+    document.querySelectorAll('.gantt-row.g-new').forEach(r => r.classList.remove('g-new'));
+    ganttFocus = null;
+  }, 4000);
 }
 
 // ---------------- wiring ----------------
