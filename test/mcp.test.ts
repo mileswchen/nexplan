@@ -557,6 +557,43 @@ describe('MCP server tools', () => {
     const gone = await call('nexplan_plan_get', { id: 'PLAN-404' });
     expect(gone.isError).toBe(true);
   });
+
+  it('plans against top-level WIs with wiProgress=subtree (level-1 planning)', async () => {
+    const top = await call('nexplan_backlog_add', { items: [{ title: 'M1 · 引擎' }], author: 'codex' });
+    const topId = (top.structuredContent as any).created[0].id;
+    const kids = await call('nexplan_backlog_add', { items: [
+      { title: 'k1', parent: topId }, { title: 'k2', parent: topId }, { title: 'k3', parent: topId },
+    ], author: 'codex' });
+    const kidIds = (kids.structuredContent as any).created.map((c: any) => c.id);
+    await call('nexplan_backlog_claim', { id: topId, assignee: 'codex' }); // parent in_progress
+
+    const created = await call('nexplan_plan_create', { title: '一层里程碑计划', author: 'codex' });
+    const planId = (created.structuredContent as any).id;
+    const added = await call('nexplan_plan_task_add', {
+      id: planId, title: 'M1', start: '2026-12-14', end: '2026-12-20',
+      progressSource: 'workitems', workItems: [topId], wiProgress: 'subtree', author: 'codex',
+    });
+    expect((added.structuredContent as any).task.wiProgress).toBe('subtree');
+    let got = await call('nexplan_plan_get', { id: planId });
+    expect((got.structuredContent as any).tasks[0].effectiveProgress).toBe(0); // 0/3 done
+
+    await call('nexplan_backlog_complete', { id: kidIds[0], author: 'codex' });
+    await call('nexplan_backlog_complete', { id: kidIds[1], author: 'codex' });
+    got = await call('nexplan_plan_get', { id: planId });
+    expect((got.structuredContent as any).tasks[0].effectiveProgress).toBe(67); // 2/3 → 67
+
+    // task_update can flip the mode back to status (the parent's own in_progress = 50)
+    const upd = await call('nexplan_plan_task_update', { id: planId, task: 'T1', wiProgress: 'status', author: 'codex' });
+    expect((upd.structuredContent as any).task.wiProgress).toBe('status');
+    got = await call('nexplan_plan_get', { id: planId });
+    expect((got.structuredContent as any).tasks[0].effectiveProgress).toBe(50);
+
+    // invalid enum is refused by zod before anything is written
+    const bad = await call('nexplan_plan_task_add', {
+      id: planId, title: 'x', start: '2026-12-14', end: '2026-12-15', wiProgress: 'bogus', author: 'codex',
+    });
+    expect(bad.isError).toBe(true);
+  });
 });
 
 describe('MCP work item document links', () => {

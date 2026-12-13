@@ -3,8 +3,9 @@ import {
   PlanSummary,
   PlanTask,
   PlanView,
+  WI_PROGRESS_MODES,
   WI_STATUS_PROGRESS,
-  WorkItemStatus,
+  WiProgressLookup,
 } from './types.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -29,20 +30,28 @@ const clamp = (p: number) => Math.max(0, Math.min(100, Math.round(p)));
  * The task's effective progress.
  *
  * - `manual`: the stored `progress`, except `status: 'done'` always reads 100.
- * - `workitems`: the mean of the linked work items' mapped statuses
- *   (`WI_STATUS_PROGRESS`); a missing WI (or no links at all) counts as 0.
+ * - `workitems`: the mean of the linked work items' contributions; a missing
+ *   WI (or no links at all) counts as 0. Per-WI contribution depends on
+ *   `wiProgress`: `status` (default) maps the WI's own status
+ *   (WI_STATUS_PROGRESS); `subtree` uses the descendants' done-ratio so a
+ *   top-level WI reflects its children landing (leaf → status mapping,
+ *   `done` → 100).
  */
-export function effectiveProgress(
-  task: PlanTask,
-  workItemStatus: (id: string) => WorkItemStatus | undefined,
-): number {
+export function effectiveProgress(task: PlanTask, infoOf: WiProgressLookup): number {
   if (task.status === 'done') return 100;
   if (task.progressSource === 'workitems') {
     if (!task.workItems.length) return 0;
     let sum = 0;
     for (const id of task.workItems) {
-      const status = workItemStatus(id);
-      sum += status ? WI_STATUS_PROGRESS[status] : 0; // missing WI counts as 0
+      const info = infoOf(id);
+      if (!info) continue; // missing WI counts as 0
+      if (task.wiProgress === 'subtree') {
+        if (info.status === 'done') sum += 100;
+        else if (info.subtreeTotal > 0) sum += (100 * info.subtreeDone) / info.subtreeTotal;
+        else sum += WI_STATUS_PROGRESS[info.status]; // leaf fallback
+      } else {
+        sum += WI_STATUS_PROGRESS[info.status];
+      }
     }
     return clamp(sum / task.workItems.length);
   }
@@ -113,6 +122,9 @@ export function validatePlan(plan: Plan): string[] {
     if (task.progressSource !== 'manual' && task.progressSource !== 'workitems') {
       throw new Error(`task ${task.id}: progressSource must be "manual" or "workitems" (got "${task.progressSource}")`);
     }
+    if (task.wiProgress !== undefined && !WI_PROGRESS_MODES.includes(task.wiProgress)) {
+      throw new Error(`task ${task.id}: wiProgress must be "status" or "subtree" (got "${task.wiProgress}")`);
+    }
     for (const dep of task.deps) {
       if (dep.id === task.id) throw new Error(`task ${task.id}: cannot depend on itself`);
       if (!byId.has(dep.id)) throw new Error(`task ${task.id}: unknown dependency "${dep.id}"`);
@@ -136,10 +148,7 @@ export function validatePlan(plan: Plan): string[] {
 }
 
 /** Derived plan rollups: span (min start / max end) and duration-weighted progress. */
-export function summarizePlan(
-  plan: Plan,
-  workItemStatus: (id: string) => WorkItemStatus | undefined,
-): PlanSummary {
+export function summarizePlan(plan: Plan, infoOf: WiProgressLookup): PlanSummary {
   if (!plan.tasks.length) return { start: null, end: null, progress: 0 };
   let start = plan.tasks[0].start;
   let end = plan.tasks[0].end;
@@ -149,7 +158,7 @@ export function summarizePlan(
     if (task.start < start) start = task.start;
     if (task.end > end) end = task.end;
     const span = daySpan(task.start, task.end);
-    weighted += effectiveProgress(task, workItemStatus) * span;
+    weighted += effectiveProgress(task, infoOf) * span;
     days += span;
   }
   return { start, end, progress: days > 0 ? Math.round(weighted / days) : 0 };
@@ -161,10 +170,7 @@ export function summarizePlan(
  * A plan on disk can only come from validated writes, but hand-edited files
  * are surfaced as warnings instead of blowing up every read.
  */
-export function decoratePlan(
-  plan: Plan,
-  workItemStatus: (id: string) => WorkItemStatus | undefined,
-): PlanView {
+export function decoratePlan(plan: Plan, infoOf: WiProgressLookup): PlanView {
   let warnings: string[];
   try {
     warnings = validatePlan(plan);
@@ -173,8 +179,8 @@ export function decoratePlan(
   }
   return {
     ...plan,
-    tasks: plan.tasks.map((t) => ({ ...t, effectiveProgress: effectiveProgress(t, workItemStatus) })),
-    summary: summarizePlan(plan, workItemStatus),
+    tasks: plan.tasks.map((t) => ({ ...t, effectiveProgress: effectiveProgress(t, infoOf) })),
+    summary: summarizePlan(plan, infoOf),
     warnings,
   };
 }

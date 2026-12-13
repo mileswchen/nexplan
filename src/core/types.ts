@@ -180,6 +180,24 @@ export const PLAN_STATUSES: PlanStatus[] = ['draft', 'active', 'done', 'archived
 export const PLAN_TASK_STATUSES: PlanTaskStatus[] = ['todo', 'doing', 'done'];
 export const PROGRESS_SOURCES: ProgressSource[] = ['manual', 'workitems'];
 
+/**
+ * How a linked work item contributes to a `workitems`-mode task's progress.
+ * - `status` (default): the WI's own status mapping (WI_STATUS_PROGRESS).
+ * - `subtree`: done-ratio over the WI's descendants — for planning against
+ *   top-level WIs whose own status stays `in_progress` while children land.
+ *   Leaves fall back to the status mapping; a `done` WI always counts 100.
+ */
+export type WiProgressMode = 'status' | 'subtree';
+export const WI_PROGRESS_MODES: WiProgressMode[] = ['status', 'subtree'];
+
+/** Per-WI aggregation input for plan progress (derived, never persisted). */
+export interface WiProgressInfo {
+  status: WorkItemStatus;
+  subtreeDone: number; // descendants with status done
+  subtreeTotal: number; // all descendants (0 for a leaf)
+}
+export type WiProgressLookup = (id: string) => WiProgressInfo | undefined;
+
 /** A finish-to-start dependency on another task of the same plan. */
 export interface PlanDep {
   id: string; // predecessor task id (T-N)
@@ -199,6 +217,8 @@ export interface PlanTask {
   assignee: string | null; // agent id or 'user'
   milestone: boolean; // true → drawn as a diamond
   workItems: string[]; // soft links to WI-N ids (existence checked softly)
+  /** workitems-mode aggregation per linked WI; absent = 'status' (legacy). */
+  wiProgress?: WiProgressMode;
   note: string;
 }
 

@@ -57,6 +57,9 @@ import {
   DEFAULT_ARCHIVE_POLICY,
   LEGACY_WORK_ITEM_TYPES,
   MAX_WORK_ITEM_DEPTH,
+  WiProgressInfo,
+  WiProgressLookup,
+  WiProgressMode,
   WorkItem,
   WorkItemDocLink,
   WorkItemNode,
@@ -1130,25 +1133,54 @@ export class Store {
   }
 
   /**
-   * Status lookup for `progressSource: 'workitems'` tasks. Unknown ids map to
-   * `undefined`, which effectiveProgress treats as 0.
+   * Aggregation lookup for `progressSource: 'workitems'` tasks: each WI's own
+   * status plus its descendants' done/total counts (for `wiProgress: 'subtree'`).
+   * Unknown ids map to `undefined`, which effectiveProgress treats as 0.
    */
-  async workItemStatusLookup(): Promise<(id: string) => WorkItemStatus | undefined> {
-    const map = new Map((await this.listWorkItems()).map((wi) => [wi.id, wi.status]));
-    return (id) => map.get(id);
+  async workItemProgressLookup(): Promise<WiProgressLookup> {
+    const byId = new Map((await this.listWorkItems()).map((wi) => [wi.id, wi]));
+    const cache = new Map<string, { done: number; total: number }>();
+    const roll = (id: string, seen: Set<string>): { done: number; total: number } => {
+      const hit = cache.get(id);
+      if (hit) return hit;
+      const item = byId.get(id);
+      if (!item || seen.has(id)) return { done: 0, total: 0 }; // cycle guard
+      const next = new Set(seen);
+      next.add(id);
+      let done = 0;
+      let total = 0;
+      for (const childId of item.children) {
+        const child = byId.get(childId);
+        if (!child) continue; // dangling child id
+        total += 1;
+        if (child.status === 'done') done += 1;
+        const sub = roll(childId, next);
+        total += sub.total;
+        done += sub.done;
+      }
+      const out = { done, total };
+      cache.set(id, out);
+      return out;
+    };
+    const infos = new Map<string, WiProgressInfo>();
+    for (const [id, wi] of byId) {
+      const { done, total } = roll(id, new Set());
+      infos.set(id, { status: wi.status, subtreeDone: done, subtreeTotal: total });
+    }
+    return (id) => infos.get(id);
   }
 
   /** The read-model for MCP `plan_list` / REST GETs / the Gantt view. */
   async listPlanViews(): Promise<PlanView[]> {
-    const statusOf = await this.workItemStatusLookup();
+    const infoOf = await this.workItemProgressLookup();
     const out: PlanView[] = [];
-    for (const plan of await this.listPlans()) out.push(decoratePlan(plan, statusOf));
+    for (const plan of await this.listPlans()) out.push(decoratePlan(plan, infoOf));
     return out;
   }
 
   async getPlanView(id: string): Promise<PlanView | null> {
     const plan = await this.getPlan(id);
-    return plan ? decoratePlan(plan, await this.workItemStatusLookup()) : null;
+    return plan ? decoratePlan(plan, await this.workItemProgressLookup()) : null;
   }
 
   async updatePlan(
@@ -1192,6 +1224,7 @@ export class Store {
       assignee?: string | null;
       milestone?: boolean;
       workItems?: string[];
+      wiProgress?: WiProgressMode;
       note?: string;
     },
     author?: string,
@@ -1214,6 +1247,8 @@ export class Store {
         assignee: input.assignee ?? null,
         milestone: input.milestone ?? false,
         workItems: input.workItems ?? [],
+        // only persisted when explicitly set — legacy plans stay byte-identical
+        ...(input.wiProgress ? { wiProgress: input.wiProgress } : {}),
         note: input.note ?? '',
       };
       const next: Plan = { ...plan, tasks: [...plan.tasks, task], updatedAt: NOW() };

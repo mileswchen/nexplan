@@ -29,6 +29,7 @@ const TEST_RESULTS = ['pass', 'fail', 'blocked', 'skipped'] as const;
 const PLAN_STATUSES = ['draft', 'active', 'done', 'archived'] as const;
 const PLAN_TASK_STATUSES = ['todo', 'doing', 'done'] as const;
 const PROGRESS_SOURCES = ['manual', 'workitems'] as const;
+const WI_PROGRESS_MODES = ['status', 'subtree'] as const;
 
 const priorities = z.enum(PRIORITIES);
 const itemTypes = z.enum(ITEM_TYPES);
@@ -45,6 +46,7 @@ const testResults = z.enum(TEST_RESULTS);
 const planStatuses = z.enum(PLAN_STATUSES);
 const planTaskStatuses = z.enum(PLAN_TASK_STATUSES);
 const progressSources = z.enum(PROGRESS_SOURCES);
+const wiProgressModes = z.enum(WI_PROGRESS_MODES);
 const planDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'date must be YYYY-MM-DD');
 const docLinkEntry = z.object({
   key: z
@@ -1209,6 +1211,9 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
       .array(z.string())
       .optional()
       .describe('Soft-linked work items (WI-N); workitems mode aggregates their statuses (todo=0/in_progress=50/review=80/done=100, averaged).'),
+    wiProgress: wiProgressModes
+      .optional()
+      .describe("Per-linked-WI aggregation in workitems mode: status (default, the WI's own status) or subtree (descendants' done-ratio — use when planning against top-level WIs; leaves fall back to status, done=100)."),
     note: z.string().optional(),
   };
 
@@ -1336,6 +1341,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
         assignee: z.string().nullish(),
         milestone: z.boolean().optional(),
         workItems: z.array(z.string()).optional(),
+        wiProgress: wiProgressModes.optional(),
         note: z.string().optional(),
         author: z.string().optional(),
         project: projectOpt,
@@ -1343,7 +1349,7 @@ export function registerNexplanTools(server: McpServer, workspace: Workspace): v
       }),
     },
     async (args) => {
-      const { id, task, author: _author, project: _project, ...patch } = args;
+      const { id, task, author: _author, project: _project, org: _org, ...patch } = args;
       const { store, actor } = await projectStore(workspace, args, { write: true });
       const plan = await store.updatePlanTask(id, task, patch, actor);
       return ok({ planId: plan.id, task: plan.tasks.find((t) => t.id === task) });

@@ -12,7 +12,7 @@ import {
   summarizePlan,
   validatePlan,
 } from '../src/core/plan.js';
-import { Plan, PlanTask, WorkItemStatus } from '../src/core/types.js';
+import { Plan, PlanTask, WiProgressInfo, WorkItemStatus } from '../src/core/types.js';
 
 let dir: string;
 let store: Store;
@@ -158,7 +158,8 @@ describe('effectiveProgress (dual progress source)', () => {
     'WI-3': 'review',
     'WI-4': 'done',
   };
-  const statusOf = (id: string): WorkItemStatus | undefined => statuses[id];
+  const statusOf = (id: string): WiProgressInfo | undefined =>
+    statuses[id] ? { status: statuses[id], subtreeDone: 0, subtreeTotal: 0 } : undefined;
 
   it('manual mode uses the stored progress; done always reads 100', () => {
     expect(effectiveProgress(task({ progress: 40 }), statusOf)).toBe(40);
@@ -182,17 +183,72 @@ describe('effectiveProgress (dual progress source)', () => {
   });
 });
 
+describe('wiProgress: subtree aggregation (planning against top-level WIs)', () => {
+  const info = (status: WorkItemStatus, done: number, total: number): WiProgressInfo => ({ status, subtreeDone: done, subtreeTotal: total });
+  const lookup: Record<string, WiProgressInfo> = {
+    'WI-P': info('in_progress', 3, 5), // parent: 3/5 descendants done → 60
+    'WI-L': info('in_progress', 0, 0), // leaf → status mapping 50
+    'WI-D': info('done', 2, 5), // done override → 100 even with open descendants
+    'WI-R': info('review', 0, 0), // leaf review → 80
+  };
+  const infoOf = (id: string) => lookup[id];
+  const sub = (over: Partial<PlanTask> = {}) => task({ progressSource: 'workitems', wiProgress: 'subtree', ...over });
+
+  it('parent WI contributes its descendants done-ratio, not its own sticky status', () => {
+    expect(effectiveProgress(sub({ workItems: ['WI-P'] }), infoOf)).toBe(60);
+    // default status mode still reads the parent's own status (regression)
+    expect(effectiveProgress(task({ progressSource: 'workitems', workItems: ['WI-P'] }), infoOf)).toBe(50);
+  });
+
+  it('leaf WIs fall back to the status mapping; done always counts 100', () => {
+    expect(effectiveProgress(sub({ workItems: ['WI-L'] }), infoOf)).toBe(50);
+    expect(effectiveProgress(sub({ workItems: ['WI-R'] }), infoOf)).toBe(80);
+    expect(effectiveProgress(sub({ workItems: ['WI-D'] }), infoOf)).toBe(100);
+  });
+
+  it('averages mixed links and treats missing WIs as 0', () => {
+    expect(effectiveProgress(sub({ workItems: ['WI-P', 'WI-D'] }), infoOf)).toBe(80);
+    expect(effectiveProgress(sub({ workItems: ['WI-404'] }), infoOf)).toBe(0);
+  });
+
+  it('validatePlan rejects an unknown wiProgress value', () => {
+    expect(() => validatePlan(plan([sub({ wiProgress: 'bogus' as never })]))).toThrow(/wiProgress/);
+  });
+
+  it('store: subtree progress tracks children completing (end-to-end)', async () => {
+    const parent = await store.createWorkItem({ title: 'M1 · 引擎', status: 'in_progress', author: 't' });
+    const c1 = await store.createWorkItem({ title: 'c1', parent: parent.id, author: 't' });
+    const c2 = await store.createWorkItem({ title: 'c2', parent: parent.id, author: 't' });
+    await store.createWorkItem({ title: 'c3', parent: parent.id, author: 't' });
+    const p = await store.createPlan({ title: '一层计划', author: 't' });
+    await store.addPlanTask(p.id, { title: 'M1', start: '2026-12-14', end: '2026-12-20', progressSource: 'workitems', workItems: [parent.id], wiProgress: 'subtree' }, 't');
+    let view = await store.getPlanView(p.id);
+    expect(view!.tasks[0].effectiveProgress).toBe(0); // 0/3 done
+    await store.updateWorkItem(c1.id, { status: 'done' }, 't');
+    await store.updateWorkItem(c2.id, { status: 'done' }, 't');
+    view = await store.getPlanView(p.id);
+    expect(view!.tasks[0].effectiveProgress).toBe(67); // 2/3 → 66.67 → 67
+    // legacy default unaffected: same link without wiProgress reads the parent's own status
+    await store.addPlanTask(p.id, { title: 'M1-status', start: '2026-12-14', end: '2026-12-20', progressSource: 'workitems', workItems: [parent.id] }, 't');
+    view = await store.getPlanView(p.id);
+    expect(view!.tasks[1].effectiveProgress).toBe(50);
+    expect(view!.tasks[1].wiProgress).toBeUndefined(); // not persisted when unset
+  });
+});
+
+const todoInfo = () => ({ status: 'todo' as WorkItemStatus, subtreeDone: 0, subtreeTotal: 0 });
+
 describe('summarizePlan (derived, never persisted)', () => {
   it('derives span and duration-weighted progress', () => {
     const p = plan([
       task({ id: 'T1', start: '2026-11-24', end: '2026-11-25', progress: 50 }), // 2 days
       task({ id: 'T2', start: '2026-11-26', end: '2026-11-28', progress: 100 }), // 3 days
     ]);
-    expect(summarizePlan(p, () => 'todo')).toEqual({ start: '2026-11-24', end: '2026-11-28', progress: 80 });
+    expect(summarizePlan(p, todoInfo)).toEqual({ start: '2026-11-24', end: '2026-11-28', progress: 80 });
   });
 
   it('returns nulls and 0 for an empty plan', () => {
-    expect(summarizePlan(plan([]), () => 'todo')).toEqual({ start: null, end: null, progress: 0 });
+    expect(summarizePlan(plan([]), todoInfo)).toEqual({ start: null, end: null, progress: 0 });
   });
 
   it('treats a milestone as a one-day task and done tasks as 100', () => {
@@ -200,7 +256,7 @@ describe('summarizePlan (derived, never persisted)', () => {
       task({ id: 'T1', start: '2026-11-24', end: '2026-11-26', progress: 0 }), // 3 days
       task({ id: 'T2', start: '2026-11-27', end: '2026-11-27', milestone: true, status: 'done' }), // 1 day @100
     ]);
-    expect(summarizePlan(p, () => 'todo').progress).toBe(25);
+    expect(summarizePlan(p, todoInfo).progress).toBe(25);
   });
 });
 

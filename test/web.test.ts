@@ -341,6 +341,39 @@ describe('web dashboard: project plans', () => {
     expect((await req('GET', '/api/projects/default/plans/PLAN-999')).status).toBe(404);
     expect((await req('GET', '/api/projects/nope/plans')).status).toBe(404);
   });
+
+  it('round-trips wiProgress=subtree over REST (level-1 planning)', async () => {
+    const top = (await req('POST', '/api/workitems', { title: 'M1 · 引擎', status: 'in_progress' })).body as unknown as Json[];
+    const topId = top[0].id as string;
+    const kids = (await req('POST', '/api/workitems', [
+      { title: 'k1', parent: topId }, { title: 'k2', parent: topId },
+    ])).body as unknown as Json[];
+    const plan = (await req('POST', '/api/projects/default/plans', { title: '一层计划' })).body as Json;
+    const task = await req('POST', `/api/projects/default/plans/${plan.id}/tasks`, {
+      title: 'M1', start: '2026-12-14', end: '2026-12-20',
+      progressSource: 'workitems', workItems: [topId], wiProgress: 'subtree',
+    });
+    expect(task.status).toBe(201);
+    expect((task.body as Json).wiProgress).toBe('subtree');
+    let view = (await req('GET', `/api/projects/default/plans/${plan.id}`)).body as Json;
+    expect(((view.tasks as Json[])[0]).effectiveProgress).toBe(0); // 0/2
+
+    await req('PATCH', `/api/workitems/${(kids[0] as Json).id}`, { status: 'done' });
+    view = (await req('GET', `/api/projects/default/plans/${plan.id}`)).body as Json;
+    expect(((view.tasks as Json[])[0]).effectiveProgress).toBe(50); // 1/2
+
+    // PATCH flips the aggregation mode back to the parent's own status.
+    const patched = await req('PATCH', `/api/projects/default/plans/${plan.id}/tasks/T1`, { wiProgress: 'status' });
+    expect(patched.status).toBe(200);
+    expect((patched.body as Json).wiProgress).toBe('status');
+    view = (await req('GET', `/api/projects/default/plans/${plan.id}`)).body as Json;
+    expect(((view.tasks as Json[])[0]).effectiveProgress).toBe(50); // in_progress mapping
+
+    // Invalid enum refused by the shared validation.
+    const bad = await req('PATCH', `/api/projects/default/plans/${plan.id}/tasks/T1`, { wiProgress: 'bogus' });
+    expect(bad.status).toBe(500);
+    expect(String(bad.body.error)).toMatch(/wiProgress/);
+  });
 });
 
 describe('web dashboard: work item document links', () => {
