@@ -1,0 +1,13 @@
+[Unit]
+Description=Caddy reverse proxy (nexplan public HTTPS)
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+ExecReload=/usr/local/bin/caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+ExecStartPost=/bin/sh -c "/usr/sbin/iptables -C INPUT -p tcp --dport 8443 -m state --state NEW -m hashlimit --hashlimit-above 10/min --hashlimit-burst 20 --hashlimit-mode srcip --hashlimit-name nexlogin -j DROP 2>/dev/null || /usr/sbin/iptables -I INPUT -p tcp --dport 8443 -m state --state NEW -m hashlimit --hashlimit-above 10/min --hashlimit-burst 20 --hashlimit-mode srcip --hashlimit-name nexlogin -j DROP"
+Restart=on-failure
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

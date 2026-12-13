@@ -1,0 +1,10 @@
+# NexPlan public HTTPS for teammates: dedicated port 8443, existing LE IP cert.
+# (Unfiled domains are intercepted on 80/443 in cn-beijing; IP literal is not.)
+# MCP 3345 stays WG-only. Cert renewal: certbot cron + deploy-hook reloads caddy.
+{
+	auto_https off
+}
+:8443 {
+	tls /etc/letsencrypt/live/182.92.101.218/fullchain.pem /etc/letsencrypt/live/182.92.101.218/privkey.pem
+	reverse_proxy 127.0.0.1:3344
+}
