@@ -246,6 +246,8 @@
   .wi-pick .chip { cursor: pointer; }
   .wi-pick .chip.on { outline: 2px solid var(--accent); }
   .gantt-row.g-new { background: var(--panel2); box-shadow: inset 0 0 0 2px var(--accent); }
+  .chip-x { border: none; background: none; cursor: pointer; color: var(--muted); padding: 0 2px; font-size: 13px; }
+  .chip-x:hover { color: var(--danger, #d75644); }
   .gantt-summary { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; margin-bottom: 10px;
     font-size: 13px; color: var(--muted); }
   .gantt-summary b { color: var(--text); }
@@ -554,7 +556,8 @@ const I18N = {
     chip_drill_title: 'Click to see these records',
     all_statuses_wi: 'All statuses',
     col_key: 'Key', col_edit: 'Edit',
-    proj_edit_hint: 'The key is also the data directory name (letters, digits, - and _ only). Renaming it moves all of this project\'s data.',
+    proj_edit_hint: 'The key is also the data directory name (letters, digits, - and _ only). Renaming it moves all of this project\'s data. Members are editable by org admins and committed with Save; invite new people to the org first (Members sub-tab).',
+    mem_add_ph: '+ add member…',
     proj_renamed: 'Renamed {a} → {b}',
     claim_prompt: 'Assignee (agent or user):', complete_prompt: 'Completion note:',
     bug_mark_fixed: 'Mark fixed', bug_empty: 'No bugs', bug_severity: 'Severity',
@@ -677,7 +680,8 @@ const I18N = {
     chip_drill_title: '点击查看对应数据',
     all_statuses_wi: '全部状态',
     col_key: 'Key', col_edit: '编辑',
-    proj_edit_hint: 'key 同时是数据目录名（仅限字母、数字、- 和 _）。改名会连同该项目的全部数据一起迁移。',
+    proj_edit_hint: 'key 同时是数据目录名（仅限字母、数字、- 和 _）。改名会连同该项目的全部数据一起迁移。成员可由 org 管理员编辑、随保存提交；新成员请先在「成员」子页邀请入 org。',
+    mem_add_ph: '+ 添加成员…',
     proj_renamed: '已重命名 {a} → {b}',
     claim_prompt: '认领人（agent 或 user）：', complete_prompt: '完成备注：',
     bug_mark_fixed: '标记已修', bug_empty: '暂无缺陷', bug_severity: '级别',
@@ -1784,6 +1788,12 @@ async function loadAdmin() {
   const w = await api.get('/api/workspace');
   const projects = w.projects, users = w.users;
 
+  // Roster editing (org admin / super): per-project draft committed by Save.
+  const canEditMembers = myOrgRole(w) === 'admin' || isSuper();
+  orgMembersCache = canEditMembers ? await api.get('/api/orgs/' + encodeURIComponent(org) + '/members').catch(() => []) : [];
+  projMembersDraft = {};
+  projects.forEach(p => { projMembersDraft[p.key] = (p.members || []).slice(); });
+
   // Org usage chips (org admin; super without membership gets nothing).
   const usage = await api.get('/api/orgs/' + encodeURIComponent(org) + '/usage').catch(() => null);
   $('#org-usage').innerHTML = usage ? `
@@ -1888,8 +1898,7 @@ async function loadAdmin() {
   };
 
   // Projects are editable in place: the key (which is also the data directory
-  // name) and the display name. Members stay read-only here — the roster is set
-  // when creating the project.
+  // name), the display name and — for org admins — the member roster.
   $('#project-table').innerHTML =
     `<tr><th style="width:24%">${t('col_key')}</th><th style="width:28%">${t('col_name')}</th>` +
     `<th>${t('col_members')}</th><th style="width:230px"></th></tr>` +
@@ -1897,7 +1906,7 @@ async function loadAdmin() {
       <td><input type="text" class="cell key proj-key" value="${esc(p.key)}" spellcheck="false" />
         ${p.key===w.currentProject ? ' <span class="st">default</span>' : ''}</td>
       <td><input type="text" class="cell proj-name" value="${esc(p.name)}" /></td>
-      <td>${esc((p.members||[]).join(', '))||'-'}</td>
+      <td class="proj-members" data-mkey="${esc(p.key)}">${canEditMembers ? '' : (esc((p.members||[]).join(', '))||'-')}</td>
       <td class="actions">
         <button class="btn sm primary" data-save-proj="${esc(p.key)}">${t('save')}</button>
         ${p.key!=='default' ? `<button class="btn sm" data-del-proj="${esc(p.key)}">${t('col_del')}</button>` : ''}
@@ -1905,13 +1914,16 @@ async function loadAdmin() {
         ${isSuper() ? `<button class="btn sm" data-xfer-proj="${esc(p.key)}">${t('proj_transfer')}</button>` : ''}
       </td></tr>`).join('') +
     `<tr><td colspan="4" class="muted" style="font-size:12px">${t('proj_edit_hint')}</td></tr>`;
+  if (canEditMembers) projects.forEach(p => renderMembersCell(p.key));
   document.querySelectorAll('[data-save-proj]').forEach(b => b.onclick = async () => {
     const oldKey = b.dataset.saveProj;
     const row = b.closest('tr');
     const newKey = row.querySelector('.proj-key').value.trim();
     const name = row.querySelector('.proj-name').value.trim();
     try {
-      const updated = await api.send('/api/projects/' + encodeURIComponent(oldKey), 'PATCH', { newKey, name });
+      const patch = { newKey, name };
+      if (canEditMembers) patch.members = projMembersDraft[oldKey] || [];
+      const updated = await api.send('/api/projects/' + encodeURIComponent(oldKey), 'PATCH', patch);
       if (updated.key !== oldKey) {
         if (project === oldKey) project = updated.key; // stay on the renamed project
         notify(fmt('proj_renamed', { a: oldKey, b: updated.key }));
@@ -1958,9 +1970,33 @@ async function loadAdmin() {
 
 // ---------------- admin sub-pages (P1: org management plane) ----------------
 let adminSub = 'overview';
+/** Draft project rosters edited in the admin project table (org admin only). */
+let projMembersDraft = {};
+let orgMembersCache = [];
 let auditPlatformMode = false;
 const isSuper = () => currentUser?.platform === 'super';
 const myOrgRole = (w) => ((w.orgs || []).find(o => o.key === org) || {}).role || null;
+
+/** In-place roster editor for one project row: chips with remove + add-select. */
+function renderMembersCell(key) {
+  const td = document.querySelector(`#project-table td.proj-members[data-mkey="${CSS.escape(key)}"]`);
+  if (!td) return;
+  const draft = projMembersDraft[key] || [];
+  const options = orgMembersCache.filter(m => !draft.includes(m.id));
+  td.innerHTML = draft.map(id =>
+    `<span class="chip">${esc(id)}<button class="chip-x" data-mrem-proj="${esc(id)}" title="${t('col_del')}">×</button></span>`).join(' ') +
+    (options.length ? ` <select class="cell mem-add" style="width:120px"><option value="">${esc(t('mem_add_ph'))}</option>${options.map(m => `<option value="${esc(m.id)}">${esc(m.id)}</option>`).join('')}</select>` : '');
+  td.querySelectorAll('[data-mrem-proj]').forEach(b => b.onclick = () => {
+    projMembersDraft[key] = (projMembersDraft[key] || []).filter(x => x !== b.dataset.mremProj);
+    renderMembersCell(key);
+  });
+  const sel = td.querySelector('.mem-add');
+  if (sel) sel.onchange = () => {
+    if (!sel.value) return;
+    (projMembersDraft[key] = projMembersDraft[key] || []).push(sel.value);
+    renderMembersCell(key);
+  };
+}
 
 async function renderAdminSub(w) {
   const role = myOrgRole(w);

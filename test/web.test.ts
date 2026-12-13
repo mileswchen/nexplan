@@ -392,3 +392,55 @@ describe('web dashboard: work item document links', () => {
     expect((got.body.docLinks as Json[])).toHaveLength(3);
   });
 });
+
+describe('web dashboard: project member roster editing', () => {
+  const loginAs = async (id: string, password: string) => {
+    const r = await fetch(base + '/api/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, password }),
+    });
+    expect(r.status).toBe(200);
+    return (r.headers.getSetCookie?.() ?? [r.headers.get('set-cookie') ?? ''])
+      .map((c) => c.split(';')[0]).join('; ');
+  };
+  const reqAs = async (ck: string, method: string, url: string, body?: unknown) => {
+    const r = await fetch(base + url, {
+      method, headers: { 'Content-Type': 'application/json', cookie: ck },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await r.text();
+    return { status: r.status, body: text ? (JSON.parse(text) as Json) : {} };
+  };
+
+  it('round-trips the member roster through PATCH and the project list', async () => {
+    // Two accounts: bob becomes org admin, carol stays a plain member.
+    expect((await req('POST', '/api/users', { id: 'bob', name: 'Bob', kind: 'human', role: 'member', password: 'bobpw-123' })).status).toBe(201);
+    expect((await req('POST', '/api/users', { id: 'carol', name: 'Carol', kind: 'human', role: 'member', password: 'carolpw-123' })).status).toBe(201);
+    expect((await req('POST', '/api/orgs/default/members', { id: 'bob', role: 'admin' })).status).toBe(201);
+    expect((await req('POST', '/api/orgs/default/members', { id: 'carol', role: 'member' })).status).toBe(201);
+    expect((await req('POST', '/api/projects', { key: 'roster', name: 'Roster', author: 'admin' })).status).toBe(201);
+
+    // Roster round-trip: replace, then read back through the project list.
+    const set = await req('PATCH', '/api/projects/roster', { members: ['bob', 'carol'] });
+    expect(set.status).toBe(200);
+    expect(set.body.members).toEqual(['bob', 'carol']);
+    const list = (await req('GET', '/api/projects')).body as unknown as Json[];
+    expect(list.find((p) => p.key === 'roster')?.members).toEqual(['bob', 'carol']);
+  });
+
+  it('lets an org admin edit the roster in strict mode and refuses a plain member with 403', async () => {
+    expect((await req('POST', '/api/workspace/enforce-permissions', { value: true })).status).toBe(200);
+    const bob = await loginAs('bob', 'bobpw-123');
+    const carol = await loginAs('carol', 'carolpw-123');
+    const byBob = await reqAs(bob, 'PATCH', '/api/projects/roster', { members: ['bob'] });
+    expect(byBob.status).toBe(200);
+    expect(byBob.body.members).toEqual(['bob']);
+    const byCarol = await reqAs(carol, 'PATCH', '/api/projects/roster', { members: ['carol'] });
+    expect(byCarol.status).toBe(403);
+    const unchanged = (await req('GET', '/api/projects')).body as unknown as Json[];
+    expect(unchanged.find((p) => p.key === 'roster')?.members).toEqual(['bob']);
+
+    // Leave the workspace loose for any later suites.
+    expect((await req('POST', '/api/workspace/enforce-permissions', { value: false })).status).toBe(200);
+  });
+});
